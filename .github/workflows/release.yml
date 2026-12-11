@@ -57,7 +57,9 @@ jobs:
         run: |
           $buildArgs = @(
               '--onedir', '--noconsole', '--name', 'BollettaChiara',
-              '--add-data', 'version.txt:.'
+              '--add-data', 'version.txt:.',
+              '--add-data', 'bollettachiara/styles.qss:bollettachiara',
+              '--add-data', 'bollettachiara.svg:.'
           )
           if (Test-Path -LiteralPath 'icon.ico' -PathType Leaf) {
               $buildArgs += @('--icon', 'icon.ico', '--add-data', 'icon.ico:.')
@@ -155,7 +157,9 @@ jobs:
             ICON_ARGS=(--icon icon.ico --add-data icon.ico:.)
           fi
           python -m PyInstaller --onedir --noconsole --name bollettachiara \
-            --add-data version.txt:. "${ICON_ARGS[@]}" main.py
+            --add-data version.txt:. \
+            --add-data bollettachiara/styles.qss:bollettachiara \
+            --add-data bollettachiara.svg:. "${ICON_ARGS[@]}" main.py
 
       - name: Crea il pacchetto Debian
         shell: bash

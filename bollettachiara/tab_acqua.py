@@ -1,255 +1,284 @@
-"""Scheda Acqua (ATS): tabella, statistiche, grafici ed export PDF.
+"""Scheda Acqua (ATS): tabella ordinabile, KPI, grafici temizzati ed export PDF.
 
 Parsing in bollettachiara.parser, esecuzione su QThreadPool via
 bollettachiara.lavoratori, presentazione qui.
 """
+
+from __future__ import annotations
+
+from typing import Any
+
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
     QFileDialog,
-    QFrame,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
     QMessageBox,
-    QProgressDialog,
-    QPushButton,
-    QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from .common import MplCanvas, esporta_pdf_riepilogo, formatta_valore, stile_pulsante
-from .lavoratori import avvia_parsing
+from . import parser
+from .common import MplCanvas, esporta_pdf_riepilogo, formatta_valore
 from .percorsi import destinazione_portatile
 from .statistiche import riepiloga_acqua
+from .tema import TemaPalette
+from .widget_comuni import KpiCard, NumericTableItem, SchedaBase
 
 
-class AcquaTab(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.dati_acqua = []
-        self._progresso = None
-        self._segnali = None
+class AcquaTab(SchedaBase):
+    """Scheda di analisi per bollette Acqua in formato ATS."""
 
-        main_layout = QVBoxLayout(self)
-
-        btn_layout = QHBoxLayout()
-
-        self.btn_load = QPushButton("📂 Carica PDF ATS")
-        self.btn_load.setStyleSheet(stile_pulsante("carica"))
-        self.btn_load.clicked.connect(self.carica_pdf)
-        btn_layout.addWidget(self.btn_load)
-
-        self.btn_print = QPushButton("📄 Salva Riepilogo PDF")
-        self.btn_print.setStyleSheet(stile_pulsante("esporta"))
-        self.btn_print.clicked.connect(self.esporta_riepilogo_pdf)
-        btn_layout.addWidget(self.btn_print)
-
-        self.btn_reset = QPushButton("🗑️ Reset")
-        self.btn_reset.setStyleSheet(stile_pulsante("reset"))
-        self.btn_reset.clicked.connect(self.reset_tutto)
-        btn_layout.addWidget(self.btn_reset)
-
-        main_layout.addLayout(btn_layout)
-
-        content_layout = QHBoxLayout()
-
-        self.table = QTableWidget()
-        cols = ["Periodo", "Giorni", "Importo", "Consumo (mc)", "Costo/Giorno", "Media (mc/gg)", "File"]
-        self.table.setColumnCount(len(cols))
-        self.table.setHorizontalHeaderLabels(cols)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.setAlternatingRowColors(True)
-        self.table.setStyleSheet(
-            "QTableWidget { font-size: 13px; gridline-color: #ccc; }"
-            " QHeaderView::section { background-color: #D6EAF8; padding: 5px; border: 1px solid #aaa; }"
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(
+            tipo_utenza="acqua",
+            titolo_empty="Analisi Bollette Acqua (ATS)",
+            sottotitolo_empty=(
+                "Trascina qui uno o più PDF ATS delle tue bollette idriche,\n"
+                "oppure seleziona i file dal computer per calcolare consumi medi e proiezione annua."
+            ),
+            etichetta_carica="Carica PDF ATS…",
+            titolo_dialogo_file="Seleziona Bollette Acqua ATS",
+            titolo_sidebar="RIEPILOGO ACQUA",
+            parent=parent,
         )
-        content_layout.addWidget(self.table, stretch=2)
+        self.dati_acqua: list[parser.BollettaAcqua] = []
 
-        stats_frame = QFrame()
-        stats_frame.setFixedWidth(350)
-        stats_frame.setStyleSheet("background-color: #ECF0F1; border-radius: 8px; border: 1px solid #BDC3C7;")
-        stats_layout = QVBoxLayout(stats_frame)
-        stats_layout.setContentsMargins(20, 20, 20, 20)
+        colonne = [
+            "Periodo",
+            "Giorni",
+            "Importo",
+            "Consumo (mc)",
+            "Costo/Giorno",
+            "Media (mc/gg)",
+            "File",
+        ]
+        self.configura_colonne_tabella(colonne)
 
-        stats_layout.addWidget(QLabel("<b>RIEPILOGO ACQUA</b>"))
+        self._setup_sidebar()
+        self._setup_grafici()
+        self.applica_tema(self._palette)
 
-        self.lbl_totale_euro = QLabel("—")
-        stats_layout.addWidget(self.crea_card("Totale Speso", self.lbl_totale_euro, "#2980B9"))
+    def _setup_sidebar(self) -> None:
+        self.aggiungi_sezione_sidebar("Totali e consumi")
+        self.card_totale_euro = self.aggiungi_card_sidebar(KpiCard("Totale Speso", "—", accent="water"))
+        self.card_totale_mc = self.aggiungi_card_sidebar(KpiCard("Totale Metri Cubi", "—", accent="success"))
 
-        self.lbl_totale_mc = QLabel("—")
-        stats_layout.addWidget(self.crea_card("Totale Metri Cubi", self.lbl_totale_mc, "#16A085"))
+        self.aggiungi_sezione_sidebar("Indicatori e stime")
+        self.card_costo_unitario = self.aggiungi_card_sidebar(KpiCard("Costo Medio Unitario", "—", accent="info"))
+        self.card_stima_anno = self.aggiungi_card_sidebar(KpiCard("Proiezione Annua", "—", accent="brand"))
+        self.finalizza_sidebar()
 
-        self.lbl_costo_unitario = QLabel("—")
-        stats_layout.addWidget(self.crea_card("Costo Medio Unitario", self.lbl_costo_unitario, "#8E44AD"))
+    def _setup_grafici(self) -> None:
+        layout_costi = QVBoxLayout(self.tab_costi)
+        layout_costi.setContentsMargins(8, 8, 8, 8)
+        self.grafico_costi = MplCanvas(self, width=5.0, height=4.0, dpi=100)
+        layout_costi.addWidget(self.grafico_costi)
 
-        self.lbl_stima_anno = QLabel("—")
-        stats_layout.addWidget(self.crea_card("Proiezione Annua", self.lbl_stima_anno, "#E67E22"))
+        layout_consumi = QVBoxLayout(self.tab_consumi)
+        layout_consumi.setContentsMargins(8, 8, 8, 8)
+        self.grafico_consumi = MplCanvas(self, width=5.0, height=4.0, dpi=100)
+        layout_consumi.addWidget(self.grafico_consumi)
 
-        stats_layout.addStretch()
-        content_layout.addWidget(stats_frame)
+    def _aggiorna_tema_contenuti(self, palette: TemaPalette) -> None:
+        self.grafico_costi.applica_tema(palette)
+        self.grafico_consumi.applica_tema(palette)
+        if self.dati_acqua:
+            self.aggiorna_interfaccia()
 
-        main_layout.addLayout(content_layout)
-
-        grafici_layout = QHBoxLayout()
-        self.grafico_costi = MplCanvas(self, width=5, height=3)
-        self.grafico_consumi = MplCanvas(self, width=5, height=3)
-        grafici_layout.addWidget(self.grafico_costi)
-        grafici_layout.addWidget(self.grafico_consumi)
-        main_layout.addLayout(grafici_layout)
-
-    def crea_card(self, titolo, widget, colore):
-        box = QFrame()
-        box.setStyleSheet("background-color: white; border-radius: 5px; border: 1px solid #ddd;")
-        layout = QVBoxLayout(box)
-        t = QLabel(titolo.upper())
-        t.setStyleSheet("color: #7f8c8d; font-size: 11px; font-weight: bold;")
-        widget.setStyleSheet(f"color: {colore}; font-size: 22px; font-weight: bold;")
-        layout.addWidget(t)
-        layout.addWidget(widget)
-        return box
-
-    def reset_tutto(self):
+    def reset_tutto(self) -> None:
         self.dati_acqua = []
-        self.table.setRowCount(0)
-        self.lbl_totale_euro.setText("—")
-        self.lbl_totale_mc.setText("—")
-        self.lbl_stima_anno.setText("—")
-        self.lbl_costo_unitario.setText("—")
-        self.grafico_costi.axes.clear()
-        self.grafico_costi.draw()
-        self.grafico_consumi.axes.clear()
-        self.grafico_consumi.draw()
+        self.card_totale_euro.imposta_valore("—")
+        self.card_totale_mc.imposta_valore("—")
+        self.card_stima_anno.imposta_valore("—")
+        self.card_costo_unitario.imposta_valore("—")
+        self._aggiorna_grafici([])
+        super().reset_tutto()
 
-    def carica_pdf(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Seleziona Bollette ATS", "", "PDF Files (*.pdf)")
-        if not files:
+    def _elabora_risultati(self, records: list[Any], saltati: list[str], annullato: bool) -> None:
+        typed_records: list[parser.BollettaAcqua] = list(records)
+        self.dati_acqua = sorted(typed_records, key=lambda x: x.data_fine)
+        self.aggiorna_interfaccia()
+        self._mostra_avvisi(saltati, annullato)
+
+    def _mostra_avvisi(self, saltati: list[str], annullato: bool) -> None:
+        dettagli: list[str] = []
+        if saltati:
+            dettagli.append("File saltati:")
+            dettagli.extend(f"• {s}" for s in saltati)
+        con_avvisi = [r for r in self.dati_acqua if r.avvisi]
+        if con_avvisi:
+            if dettagli:
+                dettagli.append("")
+            dettagli.append("Bollette con dati parziali:")
+            for r in con_avvisi:
+                dettagli.append(f"• {r.file}: " + "; ".join(r.avvisi))
+
+        if not dettagli and not annullato:
+            self.banner_avvisi.nascondi()
             return
 
-        self.reset_tutto()
-        self.btn_load.setEnabled(False)
-        self.btn_print.setEnabled(False)
-        self.btn_reset.setEnabled(False)
+        parti_titolo: list[str] = []
+        if annullato:
+            parti_titolo.append("Analisi interrotta dall'utente")
+        if saltati:
+            parti_titolo.append(f"{len(saltati)} file saltati")
+        if con_avvisi:
+            parti_titolo.append(f"{len(con_avvisi)} bollette con dati parziali")
+        self.banner_avvisi.mostra_avvisi(" • ".join(parti_titolo), dettagli)
 
-        self._progresso = QProgressDialog("Analisi bollette in corso...", "Annulla", 0, len(files), self)
-        self._progresso.setWindowTitle("Caricamento")
-        self._progresso.setMinimumDuration(300)
-
-        self._segnali = avvia_parsing("acqua", files)
-        self._segnali.progresso.connect(self._on_progresso)
-        self._segnali.finito.connect(self._on_parsing_finito)
-
-    def _on_progresso(self, attuale, totale, nome):
-        if self._progresso is not None:
-            self._progresso.setMaximum(totale)
-            self._progresso.setValue(attuale)
-            self._progresso.setLabelText(f"Analisi di: {nome} ({attuale}/{totale})")
-
-    def _on_parsing_finito(self, records, saltati):
-        if self._progresso is not None:
-            self._progresso.reset()
-            self._progresso = None
-        self.btn_load.setEnabled(True)
-        self.btn_print.setEnabled(True)
-        self.btn_reset.setEnabled(True)
-
-        self.dati_acqua = sorted(records, key=lambda x: x.data_fine)
-        self.aggiorna_interfaccia()
-        if saltati or any(r.avvisi for r in self.dati_acqua):
-            messaggi = []
-            if saltati:
-                messaggi.append("File saltati:\n" + "\n".join(saltati))
-            for r in self.dati_acqua:
-                if r.avvisi:
-                    messaggi.append(f"• {r.file}: " + "; ".join(r.avvisi))
-            if messaggi:
-                QMessageBox.warning(self, "Attenzione: dati parziali", "\n\n".join(messaggi))
-
-    def esporta_riepilogo_pdf(self):
+    def esporta_riepilogo_pdf(self) -> None:
         if not self.dati_acqua:
             QMessageBox.warning(self, "Attenzione", "Nessun dato da esportare.")
             return
 
         file_path, _ = QFileDialog.getSaveFileName(
-            self, "Salva Riepilogo ATS", destinazione_portatile("Riepilogo_Acqua_ATS.pdf"), "PDF Files (*.pdf)")
-
+            self,
+            "Salva Riepilogo ATS",
+            destinazione_portatile("Riepilogo_Acqua_ATS.pdf"),
+            "PDF Files (*.pdf)",
+        )
         if not file_path:
             return
 
         sezioni = [
-            ("TOTALI E CONSUMI", [
-                ("Numero Bollette", str(len(self.dati_acqua)), None),
-                ("Totale Spesa", self.lbl_totale_euro.text(), "#2980B9"),
-                ("Totale Metri Cubi", self.lbl_totale_mc.text(), "#16A085"),
-            ]),
-            ("INDICATORI E STIME", [
-                ("Costo Medio Unitario", self.lbl_costo_unitario.text(), None),
-                ("Proiezione Annua", self.lbl_stima_anno.text(), "#E67E22"),
-            ]),
+            (
+                "TOTALI E CONSUMI",
+                [
+                    ("Numero Bollette", str(len(self.dati_acqua)), None),
+                    ("Totale Spesa", self.card_totale_euro.lbl_valore.text(), "#2980B9"),
+                    ("Totale Metri Cubi", self.card_totale_mc.lbl_valore.text(), "#16A085"),
+                ],
+            ),
+            (
+                "INDICATORI E STIME",
+                [
+                    ("Costo Medio Unitario", self.card_costo_unitario.lbl_valore.text(), None),
+                    ("Proiezione Annua", self.card_stima_anno.lbl_valore.text(), "#E67E22"),
+                ],
+            ),
         ]
 
         try:
-            esporta_pdf_riepilogo(file_path, "Report Analisi ACQUA", sezioni, colore_principale="#2980B9",
-                                   footer_text="Documento generato da BollettaChiara")
+            esporta_pdf_riepilogo(
+                file_path,
+                "Report Analisi ACQUA",
+                sezioni,
+                colore_principale="#2980B9",
+                footer_text="Documento generato da BollettaChiara",
+            )
+            self.stato_cambiato.emit(f"Report esportato in {file_path}")
             QMessageBox.information(self, "Successo", f"PDF salvato correttamente:\n{file_path}")
         except Exception as e:
-            QMessageBox.critical(self, "Errore ReportLab", f"Errore:\n{str(e)}")
+            QMessageBox.critical(self, "Errore ReportLab", f"Errore:\n{e}")
 
-    def aggiorna_interfaccia(self):
+    def aggiorna_interfaccia(self) -> None:
+        """Popola tabella, card KPI e grafici con i record correnti."""
+        self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
+
+        colore_avviso = QColor(self._palette.warning)
+        font_grassetto = QFont()
+        font_grassetto.setBold(True)
 
         for d in self.dati_acqua:
             row = self.table.rowCount()
             self.table.insertRow(row)
 
-            item_periodo = QTableWidgetItem(d.periodo)
+            testo_periodo = f"⚠ {d.periodo}" if d.avvisi else d.periodo
+            item_periodo = NumericTableItem(
+                testo_periodo,
+                d.data_fine.toordinal(),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            )
+            item_periodo.setData(Qt.ItemDataRole.UserRole + 1, bool(d.avvisi))
             if d.avvisi:
-                item_periodo.setForeground(QColor("#E67E22"))
+                item_periodo.setForeground(colore_avviso)
                 item_periodo.setToolTip("; ".join(d.avvisi))
             self.table.setItem(row, 0, item_periodo)
 
-            self.table.setItem(row, 1, QTableWidgetItem(str(d.giorni) if d.giorni > 0 else "—"))
+            self.table.setItem(
+                row,
+                1,
+                NumericTableItem(str(d.giorni) if d.giorni > 0 else "—", d.giorni if d.giorni > 0 else None),
+            )
 
-            item_eur = QTableWidgetItem(formatta_valore(d.importo, "€ {:.2f}"))
-            item_eur.setFont(QFont("Arial", weight=QFont.Weight.Bold))
+            chiave_imp = float(d.importo) if d.importo is not None else None
+            item_eur = NumericTableItem(formatta_valore(d.importo, "€ {:.2f}"), chiave_imp)
+            item_eur.setFont(font_grassetto)
             self.table.setItem(row, 2, item_eur)
 
-            self.table.setItem(row, 3, QTableWidgetItem(formatta_valore(d.mc, "{:f} mc")))
-            self.table.setItem(row, 4, QTableWidgetItem(formatta_valore(d.costo_die, "€ {:.3f} /gg")))
-            self.table.setItem(row, 5, QTableWidgetItem(formatta_valore(d.mc_die, "{:.3f} mc/gg")))
-            self.table.setItem(row, 6, QTableWidgetItem(d.file))
+            chiave_mc = float(d.mc) if d.mc is not None else None
+            self.table.setItem(row, 3, NumericTableItem(formatta_valore(d.mc, "{:f} mc"), chiave_mc))
+
+            chiave_cd = float(d.costo_die) if d.costo_die is not None else None
+            self.table.setItem(row, 4, NumericTableItem(formatta_valore(d.costo_die, "€ {:.3f} /gg"), chiave_cd))
+
+            chiave_md = float(d.mc_die) if d.mc_die is not None else None
+            self.table.setItem(row, 5, NumericTableItem(formatta_valore(d.mc_die, "{:.3f} mc/gg"), chiave_md))
+
+            item_file = QTableWidgetItem(d.file)
+            item_file.setToolTip(d.file)
+            self.table.setItem(row, 6, item_file)
+
+        self.table.setSortingEnabled(True)
 
         riepilogo = riepiloga_acqua(self.dati_acqua)
-        self.lbl_totale_euro.setText(formatta_valore(riepilogo.importo, "€ {:.2f}"))
-        self.lbl_totale_mc.setText(formatta_valore(riepilogo.consumo, "{:f} mc"))
-        self.lbl_costo_unitario.setText(formatta_valore(riepilogo.prezzo_unitario, "€ {:.3f} / mc"))
-        self.lbl_stima_anno.setText(formatta_valore(riepilogo.proiezione_annua, "€ {:.2f}"))
+        self.card_totale_euro.imposta_valore(formatta_valore(riepilogo.importo, "€ {:.2f}"))
+        self.card_totale_mc.imposta_valore(formatta_valore(riepilogo.consumo, "{:f} mc"))
+        self.card_costo_unitario.imposta_valore(formatta_valore(riepilogo.prezzo_unitario, "€ {:.3f} / mc"))
+        self.card_stima_anno.imposta_valore(formatta_valore(riepilogo.proiezione_annua, "€ {:.2f}"))
 
-        dati_grafico = [d for d in self.dati_acqua if d.giorni > 0]
+        self._aggiorna_grafici(self.dati_acqua)
+
+    def _aggiorna_grafici(self, dati: list[parser.BollettaAcqua]) -> None:
+        dati_grafico = [d for d in dati if d.giorni > 0]
         labels = [d.periodo for d in dati_grafico]
-        posizioni = range(len(dati_grafico))
-        costi = [(i, float(d.costo_die)) for i, d in enumerate(dati_grafico) if d.costo_die is not None]
-        self.grafico_costi.axes.clear()
-        bars = self.grafico_costi.axes.bar([i for i, _ in costi], [valore for _, valore in costi], color="#5DADE2")
-        self.grafico_costi.axes.set_xticks(posizioni, labels)
-        self.grafico_costi.axes.set_title("Costo Reale Giornaliero (€ al giorno)")
-        self.grafico_costi.axes.grid(axis='y', linestyle='--', alpha=0.5)
-        self.grafico_costi.axes.bar_label(bars, fmt='%.2f €', padding=3)
-        self.grafico_costi.draw()
+        posizioni = list(range(len(dati_grafico)))
 
+        ax_costi = self.grafico_costi.prepara_grafico("Costo Reale Giornaliero (€ al giorno)")
+        costi = [(i, float(d.costo_die)) for i, d in enumerate(dati_grafico) if d.costo_die is not None]
+        if costi:
+            x_idx = [i for i, _ in costi]
+            y_val = [v for _, v in costi]
+            bars = ax_costi.bar(x_idx, y_val, color=self._palette.chart_bar_water, alpha=0.88)
+            ax_costi.set_xticks(posizioni, labels)
+            ax_costi.tick_params(axis="x", rotation=25, labelsize=9)
+            ax_costi.grid(axis="y", linestyle="--", color=self._palette.chart_grid, alpha=0.7)
+            if max(y_val) > 0:
+                ax_costi.set_ylim(min(0.0, min(y_val) * 1.1), max(y_val) * 1.18)
+            ax_costi.bar_label(bars, fmt="%.2f €", padding=4, color=self._palette.text_primary, fontsize=9)
+        self.grafico_costi.fig.tight_layout(pad=2.0)
+        self.grafico_costi.draw_idle()
+
+        ax_cons = self.grafico_consumi.prepara_grafico("Volume Consumato (mc)")
         consumi = [float(d.mc) if d.mc is not None else float("nan") for d in dati_grafico]
-        self.grafico_consumi.axes.clear()
-        self.grafico_consumi.axes.plot(posizioni, consumi, marker='o', linestyle='-', color='#1ABC9C', linewidth=2)
-        self.grafico_consumi.axes.fill_between(posizioni, consumi, color='#1ABC9C', alpha=0.1)
-        self.grafico_consumi.axes.set_xticks(posizioni, labels)
-        self.grafico_consumi.axes.set_title("Volume Consumato (mc)")
-        self.grafico_consumi.axes.grid(True, linestyle='--', alpha=0.5)
-        for i, d in enumerate(dati_grafico):
-            if d.mc is not None:
-                self.grafico_consumi.axes.annotate(
-                    f"{d.mc:f}", (i, consumi[i]), textcoords="offset points", xytext=(0, 10), ha='center')
-        self.grafico_consumi.draw()
+        validi = [v for v in consumi if v == v]
+        if validi:
+            ax_cons.plot(
+                posizioni,
+                consumi,
+                marker="o",
+                linestyle="-",
+                color=self._palette.chart_line_water,
+                linewidth=2.2,
+            )
+            ax_cons.fill_between(posizioni, consumi, color=self._palette.chart_line_water, alpha=0.14)
+            ax_cons.set_xticks(posizioni, labels)
+            ax_cons.tick_params(axis="x", rotation=25, labelsize=9)
+            ax_cons.grid(True, linestyle="--", color=self._palette.chart_grid, alpha=0.7)
+            if max(validi) > 0:
+                ax_cons.set_ylim(min(0.0, min(validi) * 1.1), max(validi) * 1.18)
+            for i, d in enumerate(dati_grafico):
+                if d.mc is not None:
+                    ax_cons.annotate(
+                        f"{d.mc:f}",
+                        (i, consumi[i]),
+                        textcoords="offset points",
+                        xytext=(0, 8),
+                        ha="center",
+                        color=self._palette.text_primary,
+                        fontsize=9,
+                    )
+        self.grafico_consumi.fig.tight_layout(pad=2.0)
+        self.grafico_consumi.draw_idle()

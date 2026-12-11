@@ -1,10 +1,13 @@
 """Utilità condivise tra le schede Energia (Luce/Gas) e Acqua.
 
-Contiene l'estrazione testo PDF (con eccezioni, non più print silenziose),
-il canvas Matplotlib, gli stili condivisi e l'export PDF di riepilogo
-multi-pagina.
+Contiene l'estrazione testo PDF, il canvas Matplotlib temizzato e l'export
+PDF di riepilogo multi-pagina.
 """
+
+from __future__ import annotations
+
 import logging
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -12,20 +15,27 @@ from pathlib import Path
 import matplotlib
 import pdfplumber
 
-matplotlib.use('QtAgg')
+matplotlib.use("QtAgg")
+from matplotlib.axes import Axes
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from PyQt6.QtWidgets import QFrame, QLabel, QVBoxLayout
+from PyQt6.QtWidgets import QSizePolicy, QWidget
+
+from .tema import TEMA_CHIARO, TemaPalette
 
 try:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas as pdf_canvas
+
     REPORTLAB_OK = True
 except ImportError:
     REPORTLAB_OK = False
 
 log = logging.getLogger(__name__)
+
+RigaReport = tuple[str, str, str | None]
+SezioneReport = tuple[str, Sequence[RigaReport]]
 
 
 def formatta_valore(valore: Decimal | None, formato: str) -> str:
@@ -33,15 +43,15 @@ def formatta_valore(valore: Decimal | None, formato: str) -> str:
     return formato.format(valore) if valore is not None else "—"
 
 
-def estrai_testo(path, max_pagine=2):
+def estrai_testo(path: str | Path, max_pagine: int = 2) -> str:
     """Estrae il testo delle prime `max_pagine` pagine di un PDF.
 
     Solleva eccezioni in caso di file illeggibile: il chiamante (worker
     su thread separato) le intercetta e le riporta all'utente.
     """
-    path = Path(path)
+    percorso = Path(path)
     full_text = ""
-    with pdfplumber.open(str(path)) as pdf:
+    with pdfplumber.open(str(percorso)) as pdf:
         for i, page in enumerate(pdf.pages):
             if i >= max_pagine:
                 break
@@ -50,71 +60,66 @@ def estrai_testo(path, max_pagine=2):
 
 
 class MplCanvas(FigureCanvasQTAgg):
-    """Canvas Matplotlib condiviso per i grafici costi/consumi."""
+    """Canvas Matplotlib condiviso e sincronizzato con la palette attiva."""
 
-    def __init__(self, parent=None, width=5, height=4, dpi=100):
-        fig = Figure(figsize=(width, height), dpi=dpi)
-        self.axes = fig.add_subplot(111)
-        fig.tight_layout(pad=3.0)
-        super().__init__(fig)
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        width: float = 5.0,
+        height: float = 4.0,
+        dpi: int = 100,
+    ) -> None:
+        self.fig = Figure(figsize=(width, height), dpi=dpi)
+        self.axes: Axes = self.fig.add_subplot(111)
+        super().__init__(self.fig)
+        self.setParent(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumHeight(240)
+        self._palette: TemaPalette = TEMA_CHIARO
+        self.applica_tema(TEMA_CHIARO, ridisegna=False)
 
+    def applica_tema(self, palette: TemaPalette, ridisegna: bool = True) -> None:
+        """Allinea sfondo, assi, tacche, testi e bordi del grafico al tema corrente."""
+        self._palette = palette
+        self.fig.set_facecolor(palette.bg_surface)
+        self.axes.set_facecolor(palette.bg_surface)
+        self.axes.tick_params(colors=palette.text_secondary, which="both")
+        self.axes.xaxis.label.set_color(palette.text_secondary)
+        self.axes.yaxis.label.set_color(palette.text_secondary)
+        self.axes.title.set_color(palette.text_primary)
+        for lato in ("top", "right"):
+            self.axes.spines[lato].set_visible(False)
+        for lato in ("bottom", "left"):
+            self.axes.spines[lato].set_color(palette.border_strong)
+        if ridisegna:
+            self.fig.tight_layout(pad=2.0)
+            self.draw_idle()
 
-_PALETTE_PULSANTI = {
-    "carica": ("#1565C0", "#0D47A1"),
-    "esporta": ("#6A1B9A", "#4A148C"),
-    "reset": ("#C62828", "#8E0000"),
-}
-
-
-def stile_pulsante(ruolo):
-    """Restituisce lo stylesheet Qt per un pulsante, uniforme in tutte le schede."""
-    colore, colore_hover = _PALETTE_PULSANTI[ruolo]
-    return f"""
-        QPushButton {{
-            background-color: {colore};
-            color: white;
-            font-weight: bold;
-            padding: 10px 16px;
-            border-radius: 6px;
-            font-size: 14px;
-        }}
-        QPushButton:hover {{
-            background-color: {colore_hover};
-        }}
-    """
-
-
-def crea_box_statistica(titolo, widget_valore, colore_testo, font_size="20px"):
-    """Crea un box statistico stile card per la sidebar dei riepiloghi."""
-    frame = QFrame()
-    frame.setStyleSheet("""
-        QFrame {
-            background-color: white;
-            border-radius: 10px;
-            border: 1px solid #E0E0E0;
-        }
-    """)
-    layout = QVBoxLayout(frame)
-    layout.setContentsMargins(15, 12, 15, 12)
-    layout.setSpacing(2)
-
-    lbl_titolo = QLabel(titolo.upper())
-    lbl_titolo.setStyleSheet("color: #7F8C8D; font-size: 11px; font-weight: bold; border: none;")
-    layout.addWidget(lbl_titolo)
-
-    widget_valore.setStyleSheet(f"color: {colore_testo}; font-size: {font_size}; font-weight: bold; border: none;")
-    widget_valore.setWordWrap(True)
-    layout.addWidget(widget_valore)
-
-    return frame
+    def prepara_grafico(self, titolo: str) -> Axes:
+        """Pulisce gli assi e riapplica lo stile del tema prima di un nuovo tracciamento."""
+        self.axes.clear()
+        self.applica_tema(self._palette, ridisegna=False)
+        self.axes.set_title(
+            titolo,
+            fontsize=13,
+            fontweight="bold",
+            color=self._palette.text_primary,
+            pad=12,
+        )
+        return self.axes
 
 
-def esporta_pdf_riepilogo(file_path, titolo_report, sezioni, colore_principale="#2E86C1",
-                           footer_text="Documento generato da BollettaChiara"):
+def esporta_pdf_riepilogo(
+    file_path: str | Path,
+    titolo_report: str,
+    sezioni: Sequence[SezioneReport],
+    colore_principale: str = "#2E86C1",
+    footer_text: str = "Documento generato da BollettaChiara",
+) -> None:
     """Genera un PDF di riepilogo A4 con header colorato e sezioni a righe.
 
-    `sezioni` è una lista di tuple (nome_sezione, righe) dove righe è una
-    lista di tuple (etichetta, valore, colore_valore_hex_o_None).
+    `sezioni` è una sequenza di tuple (nome_sezione, righe) dove righe è una
+    sequenza di tuple (etichetta, valore, colore_valore_hex_o_None).
     Se il contenuto supera una pagina, continua su pagine aggiuntive
     ripetendo header e footer.
     """
@@ -125,7 +130,7 @@ def esporta_pdf_riepilogo(file_path, titolo_report, sezioni, colore_principale="
     width, height = A4
     margine_inf = 70
 
-    def nuova_pagina():
+    def nuova_pagina() -> None:
         c.setStrokeColor(colors.HexColor(colore_principale))
         c.setLineWidth(2)
         c.line(50, height - 50, width - 50, height - 50)
@@ -139,7 +144,7 @@ def esporta_pdf_riepilogo(file_path, titolo_report, sezioni, colore_principale="
         c.setFillColor(colors.gray)
         c.drawCentredString(width / 2, 50, footer_text)
 
-    def disegna_riga(y, etichetta, valore, colore_valore=colors.black):
+    def disegna_riga(y: float, etichetta: str, valore: str, colore_valore: colors.Color = colors.black) -> float:
         if y < margine_inf:
             c.showPage()
             nuova_pagina()
@@ -155,7 +160,7 @@ def esporta_pdf_riepilogo(file_path, titolo_report, sezioni, colore_principale="
         return y - 40
 
     nuova_pagina()
-    y_pos = height - 160
+    y_pos: float = height - 160
     for nome_sezione, righe in sezioni:
         if y_pos - 60 < margine_inf:
             c.showPage()

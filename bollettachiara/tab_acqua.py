@@ -19,8 +19,9 @@ from PyQt6.QtWidgets import (
 )
 
 from . import parser
-from .common import MplCanvas, esporta_pdf_riepilogo, formatta_valore
-from .grafico_consumi import VistaGraficoConsumi, prepara_serie_consumo
+from .common import esporta_pdf_riepilogo, formatta_valore
+from .grafico_consumi import VistaGraficoConsumi, formatta_valore_consumo, prepara_serie_consumo
+from .grafico_costi import VistaGraficoCosti, formatta_euro, prepara_serie_costi
 from .percorsi import destinazione_portatile
 from .statistiche import riepiloga_acqua
 from .tema import TemaPalette
@@ -72,9 +73,14 @@ class AcquaTab(SchedaBase):
 
     def _setup_grafici(self) -> None:
         layout_costi = QVBoxLayout(self.tab_costi)
-        layout_costi.setContentsMargins(8, 8, 8, 8)
-        self.grafico_costi = MplCanvas(self, width=5.0, height=4.0, dpi=100)
-        layout_costi.addWidget(self.grafico_costi)
+        layout_costi.setContentsMargins(0, 0, 0, 0)
+        self.vista_costi = VistaGraficoCosti(
+            colore_principale_chiave="water",
+            etichetta_media="Mostra media",
+            parent=self.tab_costi,
+        )
+        self.grafico_costi = self.vista_costi.canvas
+        layout_costi.addWidget(self.vista_costi)
 
         layout_consumi = QVBoxLayout(self.tab_consumi)
         layout_consumi.setContentsMargins(0, 0, 0, 0)
@@ -84,10 +90,11 @@ class AcquaTab(SchedaBase):
         layout_consumi.addWidget(self.vista_consumi)
 
     def _aggiorna_tema_contenuti(self, palette: TemaPalette) -> None:
-        self.grafico_costi.applica_tema(palette)
+        self.vista_costi.applica_tema(palette)
         self.vista_consumi.applica_tema(palette)
         if self.dati_acqua:
             self.aggiorna_interfaccia()
+            self._applica_filtri_tabella()
 
     def reset_tutto(self) -> None:
         self.dati_acqua = []
@@ -106,16 +113,23 @@ class AcquaTab(SchedaBase):
 
     def _su_filtri_cambiati(self, indici_visibili: list[int]) -> None:
         if not self.dati_acqua:
+            self.vista_costi.pulisci()
             self.vista_consumi.pulisci()
             return
         filtrati = [self.dati_acqua[i] for i in indici_visibili if 0 <= i < len(self.dati_acqua)]
         filtro_attivo = bool(self.txt_filtro.text().strip() or self.chk_solo_avvisi.isChecked())
-        msg = (
+        msg_costi = (
+            "Nessun costo corrispondente ai filtri attivi."
+            if filtro_attivo
+            else "Nessun costo con periodo riconosciuto."
+        )
+        msg_consumi = (
             "Nessun consumo corrispondente ai filtri attivi."
             if filtro_attivo
             else "Nessun consumo con periodo riconosciuto."
         )
-        self._aggiorna_grafico_consumi(filtrati, messaggio_vuoto=msg)
+        self._aggiorna_grafico_costi(filtrati, messaggio_vuoto=msg_costi)
+        self._aggiorna_grafico_consumi(filtrati, messaggio_vuoto=msg_consumi)
 
     def _mostra_avvisi(self, saltati: list[str], annullato: bool) -> None:
         dettagli: list[str] = []
@@ -249,26 +263,38 @@ class AcquaTab(SchedaBase):
         self._aggiorna_grafici(self.dati_acqua)
 
     def _aggiorna_grafici(self, dati: list[parser.BollettaAcqua]) -> None:
-        dati_grafico = [d for d in dati if d.giorni > 0]
-        labels = [d.periodo for d in dati_grafico]
-        posizioni = list(range(len(dati_grafico)))
-
-        ax_costi = self.grafico_costi.prepara_grafico("Costo Reale Giornaliero (€ al giorno)")
-        costi = [(i, float(d.costo_die)) for i, d in enumerate(dati_grafico) if d.costo_die is not None]
-        if costi:
-            x_idx = [i for i, _ in costi]
-            y_val = [v for _, v in costi]
-            bars = ax_costi.bar(x_idx, y_val, color=self._palette.chart_bar_water, alpha=0.88)
-            ax_costi.set_xticks(posizioni, labels)
-            ax_costi.tick_params(axis="x", rotation=25, labelsize=9)
-            ax_costi.grid(axis="y", linestyle="--", color=self._palette.chart_grid, alpha=0.7)
-            if max(y_val) > 0:
-                ax_costi.set_ylim(min(0.0, min(y_val) * 1.1), max(y_val) * 1.18)
-            ax_costi.bar_label(bars, fmt="%.2f €", padding=4, color=self._palette.text_primary, fontsize=9)
-        self.grafico_costi.fig.tight_layout(pad=2.0)
-        self.grafico_costi.draw_idle()
-
+        self._aggiorna_grafico_costi(dati)
         self._aggiorna_grafico_consumi(dati)
+
+    def _aggiorna_grafico_costi(
+        self,
+        dati: list[parser.BollettaAcqua],
+        messaggio_vuoto: str = "Nessun costo con periodo riconosciuto.",
+    ) -> None:
+        dati_grafico = [d for d in dati if d.giorni > 0]
+        etichette = [d.periodo for d in dati_grafico]
+        valori = [d.costo_die for d in dati_grafico]
+
+        dettagli_per_punto: list[list[str]] = []
+        for d in dati_grafico:
+            dettagli: list[str] = []
+            if d.importo is not None:
+                dettagli.append(f"Totale bolletta: {formatta_euro(float(d.importo))} ({d.giorni} gg)")
+            if d.mc is not None:
+                dettagli.append(f"Consumo: {formatta_valore_consumo(float(d.mc), 'm³')}")
+            dettagli_per_punto.append(dettagli)
+
+        serie = prepara_serie_costi(
+            etichette=etichette,
+            valori=valori,
+            titolo="Costo Reale Giornaliero (€ al giorno)",
+            etichetta_asse_y="Costo giornaliero (€/gg)",
+            suffisso_unita=" /gg",
+            decimali=3,
+            dettagli_per_punto=dettagli_per_punto,
+            calcola_totale=False,
+        )
+        self.vista_costi.aggiorna_serie(serie, messaggio_vuoto=messaggio_vuoto)
 
     def _aggiorna_grafico_consumi(
         self,

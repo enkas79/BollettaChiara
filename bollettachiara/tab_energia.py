@@ -19,8 +19,9 @@ from PyQt6.QtWidgets import (
 )
 
 from . import parser
-from .common import MplCanvas, esporta_pdf_riepilogo, formatta_valore
-from .grafico_consumi import SerieConsumo, VistaGraficoConsumi, prepara_serie_consumo
+from .common import esporta_pdf_riepilogo, formatta_valore
+from .grafico_consumi import SerieConsumo, VistaGraficoConsumi, formatta_valore_consumo, prepara_serie_consumo
+from .grafico_costi import VistaGraficoCosti, formatta_euro, prepara_serie_costi
 from .percorsi import destinazione_portatile
 from .statistiche import _GRUPPO_CONSUMO, raggruppa_mesi_energia, riepiloga_energia
 from .tema import TemaPalette
@@ -77,9 +78,14 @@ class EnergiaTab(SchedaBase):
 
     def _setup_grafici(self) -> None:
         layout_costi = QVBoxLayout(self.tab_costi)
-        layout_costi.setContentsMargins(8, 8, 8, 8)
-        self.canvas_costi = MplCanvas(self, width=5.0, height=4.0, dpi=100)
-        layout_costi.addWidget(self.canvas_costi)
+        layout_costi.setContentsMargins(0, 0, 0, 0)
+        self.vista_costi = VistaGraficoCosti(
+            colore_principale_chiave="energy",
+            etichetta_media="Mostra media mensile",
+            parent=self.tab_costi,
+        )
+        self.canvas_costi = self.vista_costi.canvas
+        layout_costi.addWidget(self.vista_costi)
 
         tab_consumi_layout = QVBoxLayout(self.tab_consumi)
         tab_consumi_layout.setContentsMargins(0, 0, 0, 0)
@@ -89,11 +95,11 @@ class EnergiaTab(SchedaBase):
         tab_consumi_layout.addWidget(self.vista_consumi)
 
     def _aggiorna_tema_contenuti(self, palette: TemaPalette) -> None:
-        self.canvas_costi.applica_tema(palette)
+        self.vista_costi.applica_tema(palette)
         self.vista_consumi.applica_tema(palette)
         if self.dati_ordinati:
             self._riempi_tabella(self.dati_ordinati)
-            self.aggiorna_grafici(self.dati_ordinati)
+            self._applica_filtri_tabella()
 
     def reset_tutto(self) -> None:
         self.dati_ordinati = []
@@ -118,16 +124,23 @@ class EnergiaTab(SchedaBase):
 
     def _su_filtri_cambiati(self, indici_visibili: list[int]) -> None:
         if not self.dati_ordinati:
+            self.vista_costi.pulisci()
             self.vista_consumi.pulisci()
             return
         filtrati = [self.dati_ordinati[i] for i in indici_visibili if 0 <= i < len(self.dati_ordinati)]
         filtro_attivo = bool(self.txt_filtro.text().strip() or self.chk_solo_avvisi.isChecked())
-        msg = (
+        msg_costi = (
+            "Nessun costo corrispondente ai filtri attivi."
+            if filtro_attivo
+            else "Nessun costo con periodo riconosciuto."
+        )
+        msg_consumi = (
             "Nessun consumo corrispondente ai filtri attivi."
             if filtro_attivo
             else "Nessun consumo con periodo e unità riconosciuti."
         )
-        self._aggiorna_grafico_consumi(filtrati, messaggio_vuoto=msg)
+        self._aggiorna_grafico_costi(filtrati, messaggio_vuoto=msg_costi)
+        self._aggiorna_grafico_consumi(filtrati, messaggio_vuoto=msg_consumi)
 
     def _riempi_tabella(self, records: list[parser.BollettaEnergia]) -> None:
         self.table.setSortingEnabled(False)
@@ -284,26 +297,41 @@ class EnergiaTab(SchedaBase):
             QMessageBox.critical(self, "Errore ReportLab", f"Errore durante la creazione del PDF:\n{e}")
 
     def aggiorna_grafici(self, dati: list[parser.BollettaEnergia]) -> None:
+        self._aggiorna_grafico_costi(dati)
+        self._aggiorna_grafico_consumi(dati)
+
+    def _aggiorna_grafico_costi(
+        self,
+        dati: list[parser.BollettaEnergia],
+        messaggio_vuoto: str = "Nessun costo con periodo riconosciuto.",
+    ) -> None:
         riepiloghi = raggruppa_mesi_energia(dati)
         mesi = [mese.strftime("%m/%Y") for mese in riepiloghi]
-        costi = [(mese, float(r.netto)) for mese, r in zip(mesi, riepiloghi.values()) if r.netto is not None]
+        valori = [r.netto for r in riepiloghi.values()]
 
-        ax_costi = self.canvas_costi.prepara_grafico("Costi netti per mese di inizio periodo (€)")
-        if costi:
-            x_labels = [mese for mese, _ in costi]
-            y_vals = [valore for _, valore in costi]
-            bars = ax_costi.bar(x_labels, y_vals, color=self._palette.chart_bar_energy, alpha=0.88)
-            ax_costi.grid(True, axis="y", linestyle="--", color=self._palette.chart_grid, alpha=0.7)
-            ax_costi.tick_params(axis="x", rotation=30, labelsize=9)
-            massimo = max(y_vals)
-            minimo = min(y_vals)
-            if massimo > 0:
-                ax_costi.set_ylim(min(0.0, minimo * 1.15), massimo * 1.18)
-            ax_costi.bar_label(bars, fmt="€ %.2f", padding=4, color=self._palette.text_primary, fontsize=9)
-        self.canvas_costi.fig.tight_layout(pad=2.0)
-        self.canvas_costi.draw_idle()
+        dettagli_per_punto: list[list[str]] = []
+        for r in riepiloghi.values():
+            dettagli: list[str] = []
+            if r.rai != 0:
+                dettagli.append(f"Canone RAI: {formatta_euro(float(r.rai))}")
+            consumi_str = [
+                formatta_valore_consumo(float(val), _ETICHETTE_UNITA[u])
+                for u, val in r.consumi.items()
+                if val is not None
+            ]
+            if consumi_str:
+                dettagli.append("Consumi: " + " | ".join(consumi_str))
+            dettagli_per_punto.append(dettagli)
 
-        self._aggiorna_grafico_consumi(dati)
+        serie = prepara_serie_costi(
+            etichette=mesi,
+            valori=valori,
+            titolo="Costi netti per mese di inizio periodo (€)",
+            etichetta_asse_y="Costo netto (€)",
+            decimali=2,
+            dettagli_per_punto=dettagli_per_punto,
+        )
+        self.vista_costi.aggiorna_serie(serie, messaggio_vuoto=messaggio_vuoto)
 
     def _aggiorna_grafico_consumi(
         self,

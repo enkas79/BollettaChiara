@@ -1,15 +1,53 @@
 """Test del parsing puro (stdlib-only, senza GUI)."""
 from datetime import date
+from decimal import Decimal
+
+import pytest
 
 from bollettachiara import parser
 from bollettachiara.versioni import confronta_versioni, parse_versione
 
 
 def test_converti_numero_formato_italiano():
-    assert parser.converti_numero("1.234,56") == 1234.56
-    assert parser.converti_numero("12,5") == 12.5
+    assert parser.converti_numero("1.234,56") == Decimal("1234.56")
+    assert parser.converti_numero("12,5") == Decimal("12.5")
     assert parser.converti_numero("abc") is None
     assert parser.converti_numero(None) is None
+
+
+@pytest.mark.parametrize(
+    ("testo", "atteso"),
+    [
+        ("Totale da pagare 1.234,56 €", "1234.56"),
+        ("Totale da pagare 1\u202f234,56 €", "1234.56"),
+        ("Totale da pagare 123.45 €", "123.45"),
+        ("Totale da pagare -25,00 €", "-25.00"),
+        ("Totale da pagare −25,00 €", "-25.00"),
+        ("Totale da pagare 0,00 €", "0.00"),
+        ("Totale bolletta 195,00 €\nTotale da pagare 105,00 €", "105.00"),
+        ("Totale da pagare 195,00 €\nTotale bolletta 105,00 €", "195.00"),
+    ],
+)
+def test_importo_energia_integrale_e_priorita(testo: str, atteso: str) -> None:
+    dati = parser.estrai_dati_completi(testo)
+    assert dati["lordo"] == Decimal(atteso)
+    assert dati["netto"] == Decimal(atteso)
+
+
+@pytest.mark.parametrize(
+    ("testo", "consumo", "unita"),
+    [
+        ("Consumo fatturato kWh 1.234,50", "1234.50", "kwh"),
+        ("Consumo totale 1234,567 kWh", "1234.567", "kwh"),
+        ("Consumo fatturato Smc -5,25", "-5.25", "smc"),
+        ("Consumi fatturati in totale in questa bolletta: 0 Smc", "0", "smc"),
+        ("Totale consumo fatturato 45,50", "45.50", "?"),
+    ],
+)
+def test_consumo_energia_integrale(testo: str, consumo: str, unita: str) -> None:
+    dati = parser.estrai_dati_completi(testo)
+    assert dati["consumo"] == Decimal(consumo)
+    assert dati["unita"] == unita
 
 
 def test_estrai_data_periodo_bolletta():
@@ -24,6 +62,11 @@ def test_estrai_data_fatturazione_numerica():
     d, label = parser.estrai_data_competenza(testo)
     assert d == date(2024, 2, 5)
     assert label == "Febbraio 2024"
+
+
+@pytest.mark.parametrize("testo", ["Periodo di fatturazione: dal 5/2/24 al 5/3/24", "5/2/24 - 5/3/24"])
+def test_estrai_data_fatturazione_anno_breve(testo: str) -> None:
+    assert parser.estrai_data_competenza(testo) == (date(2024, 2, 5), "Febbraio 2024")
 
 
 def test_estrai_data_riferimento_eni_testuale():
@@ -70,9 +113,9 @@ def test_estrai_dati_bolletta_enel():
     Consumo Fatturato kWh 379
     """
     dati = parser.estrai_dati_completi(testo)
-    assert dati["lordo"] == 123.45
+    assert dati["lordo"] == Decimal("123.45")
     assert dati["rai"] == 90.00
-    assert dati["netto"] == round(123.45 - 90.00, 2)
+    assert dati["netto"] == Decimal("33.45")
     assert dati["consumo"] == 379.0
     assert dati["unita"] == "kwh"
 
@@ -82,7 +125,7 @@ def test_estrai_dati_bolletta_gas_pulsee():
     dati = parser.estrai_dati_completi(testo)
     assert dati["consumo"] == 136.0
     assert dati["unita"] == "smc"
-    assert dati["lordo"] == 246.67
+    assert dati["lordo"] == Decimal("246.67")
 
 
 def test_estrai_dati_bolletta_ascotrade_senza_unita():
@@ -102,7 +145,9 @@ def test_estrai_dati_bolletta_somma_fasce():
 
 def test_estrai_dati_bolletta_nessun_dato():
     dati = parser.estrai_dati_completi("testo senza campi utili")
-    assert dati["lordo"] == 0.0
+    assert dati["lordo"] is None
+    assert dati["netto"] is None
+    assert dati["consumo"] is None
     assert dati["msg"] == "N.D."
 
 
@@ -125,7 +170,7 @@ def test_bolletta_duale_engie():
     gas, luce = dati
     assert gas["unita"] == "smc" and gas["consumo"] == 136.0
     assert luce["unita"] == "kwh" and luce["consumo"] == 461.0
-    assert luce["lordo"] == round(491.05 - 246.67, 2)
+    assert luce["lordo"] == Decimal("244.38")
 
 
 def test_bolletta_duale_eni():
@@ -140,8 +185,8 @@ def test_bolletta_duale_eni():
     dati = parser.estrai_dati_bolletta(testo)
     assert len(dati) == 2
     gas, luce = dati
-    assert gas["lordo"] == 99.41 and gas["consumo"] == 127.0
-    assert luce["netto"] == 75.55 and luce["rai"] == 90.00
+    assert gas["lordo"] == Decimal("99.41") and gas["consumo"] == 127.0
+    assert luce["netto"] == Decimal("75.55") and luce["rai"] == 90.00
     assert luce["consumo"] == 393.0
 
 
@@ -158,6 +203,15 @@ def test_record_energia_completo_non_incerto():
     records = parser.estrai_record_energia(testo, "b.pdf")
     assert not records[0].incerto
     assert records[0].data_sort == date(2024, 1, 1)
+
+
+def test_record_energia_con_zero_o_credito_e_completo() -> None:
+    periodo = "PERIODO BOLLETTA 01.01.2024 - 31.01.2024"
+    testo = f"{periodo}\nTotale da pagare -25,00\nConsumo fatturato kWh 0"
+    record = parser.estrai_record_energia(testo, "credito.pdf")[0]
+    assert record.consumo == 0
+    assert record.netto == -25
+    assert not record.incerto
 
 
 def test_classifica_tipo():
@@ -179,9 +233,9 @@ def test_ats_valida():
     rec = parser.analizza_ats_testo(testo, "ats.pdf")
     assert rec is not None
     assert rec.giorni == 31
-    assert rec.importo == 45.50
+    assert rec.importo == Decimal("45.50")
     assert rec.mc == 30.0
-    assert rec.costo_die == 45.50 / 31
+    assert rec.costo_die == Decimal("45.50") / 31
     assert not rec.avvisi
 
 
@@ -199,7 +253,27 @@ def test_ats_periodo_invalido_avviso():
     rec = parser.analizza_ats_testo(testo, "ats.pdf")
     assert rec is not None
     assert rec.giorni == 0
+    assert rec.costo_die is None
+    assert rec.mc_die is None
     assert any("giorni" in a for a in rec.avvisi)
+
+
+def test_ats_importo_con_migliaia_e_consumo_zero() -> None:
+    testo = "Periodo di fatturazione: dal 01/01/2024 al 31/01/2024\n"
+    record = parser.analizza_ats_testo(testo + "Totale da pagare 1.234,56 €\nTotale Consumi fatturati: 0", "ats.pdf")
+    assert record is not None
+    assert record.importo == Decimal("1234.56")
+    assert record.mc == 0
+    assert not record.avvisi
+
+
+def test_ats_campi_assenti_non_generano_zeri() -> None:
+    record = parser.analizza_ats_testo("Periodo di fatturazione: dal 01/01/2024 al 31/01/2024", "ats.pdf")
+    assert record is not None
+    assert record.importo is None
+    assert record.mc is None
+    assert record.costo_die is None
+    assert record.mc_die is None
 
 
 def test_versioni_parse():

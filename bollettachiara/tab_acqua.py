@@ -5,6 +5,7 @@ bollettachiara.lavoratori, presentazione qui.
 """
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -19,9 +20,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .common import MplCanvas, esporta_pdf_riepilogo, stile_pulsante
+from .common import MplCanvas, esporta_pdf_riepilogo, formatta_valore, stile_pulsante
 from .lavoratori import avvia_parsing
 from .percorsi import destinazione_portatile
+from .statistiche import riepiloga_acqua
 
 
 class AcquaTab(QWidget):
@@ -58,6 +60,7 @@ class AcquaTab(QWidget):
         cols = ["Periodo", "Giorni", "Importo", "Consumo (mc)", "Costo/Giorno", "Media (mc/gg)", "File"]
         self.table.setColumnCount(len(cols))
         self.table.setHorizontalHeaderLabels(cols)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.setAlternatingRowColors(True)
@@ -75,16 +78,16 @@ class AcquaTab(QWidget):
 
         stats_layout.addWidget(QLabel("<b>RIEPILOGO ACQUA</b>"))
 
-        self.lbl_totale_euro = QLabel("€ 0.00")
+        self.lbl_totale_euro = QLabel("—")
         stats_layout.addWidget(self.crea_card("Totale Speso", self.lbl_totale_euro, "#2980B9"))
 
-        self.lbl_totale_mc = QLabel("0 mc")
+        self.lbl_totale_mc = QLabel("—")
         stats_layout.addWidget(self.crea_card("Totale Metri Cubi", self.lbl_totale_mc, "#16A085"))
 
-        self.lbl_costo_unitario = QLabel("€ 0.00 / mc")
+        self.lbl_costo_unitario = QLabel("—")
         stats_layout.addWidget(self.crea_card("Costo Medio Unitario", self.lbl_costo_unitario, "#8E44AD"))
 
-        self.lbl_stima_anno = QLabel("€ 0.00")
+        self.lbl_stima_anno = QLabel("—")
         stats_layout.addWidget(self.crea_card("Proiezione Annua", self.lbl_stima_anno, "#E67E22"))
 
         stats_layout.addStretch()
@@ -113,10 +116,10 @@ class AcquaTab(QWidget):
     def reset_tutto(self):
         self.dati_acqua = []
         self.table.setRowCount(0)
-        self.lbl_totale_euro.setText("€ 0.00")
-        self.lbl_totale_mc.setText("0 mc")
-        self.lbl_stima_anno.setText("€ 0.00")
-        self.lbl_costo_unitario.setText("€ 0.00 / mc")
+        self.lbl_totale_euro.setText("—")
+        self.lbl_totale_mc.setText("—")
+        self.lbl_stima_anno.setText("—")
+        self.lbl_costo_unitario.setText("—")
         self.grafico_costi.axes.clear()
         self.grafico_costi.draw()
         self.grafico_consumi.axes.clear()
@@ -197,10 +200,6 @@ class AcquaTab(QWidget):
             QMessageBox.critical(self, "Errore ReportLab", f"Errore:\n{str(e)}")
 
     def aggiorna_interfaccia(self):
-        tot_euro = 0
-        tot_mc = 0
-        tot_giorni = 0
-
         self.table.setRowCount(0)
 
         for d in self.dati_acqua:
@@ -213,52 +212,44 @@ class AcquaTab(QWidget):
                 item_periodo.setToolTip("; ".join(d.avvisi))
             self.table.setItem(row, 0, item_periodo)
 
-            self.table.setItem(row, 1, QTableWidgetItem(str(d.giorni)))
+            self.table.setItem(row, 1, QTableWidgetItem(str(d.giorni) if d.giorni > 0 else "—"))
 
-            item_eur = QTableWidgetItem(f"€ {d.importo:.2f}")
+            item_eur = QTableWidgetItem(formatta_valore(d.importo, "€ {:.2f}"))
             item_eur.setFont(QFont("Arial", weight=QFont.Weight.Bold))
             self.table.setItem(row, 2, item_eur)
 
-            self.table.setItem(row, 3, QTableWidgetItem(f"{d.mc} mc"))
-            self.table.setItem(row, 4, QTableWidgetItem(f"€ {d.costo_die:.3f} /gg"))
-            self.table.setItem(row, 5, QTableWidgetItem(f"{d.mc_die:.3f} mc/gg"))
+            self.table.setItem(row, 3, QTableWidgetItem(formatta_valore(d.mc, "{:f} mc")))
+            self.table.setItem(row, 4, QTableWidgetItem(formatta_valore(d.costo_die, "€ {:.3f} /gg")))
+            self.table.setItem(row, 5, QTableWidgetItem(formatta_valore(d.mc_die, "{:.3f} mc/gg")))
             self.table.setItem(row, 6, QTableWidgetItem(d.file))
 
-            tot_euro += d.importo
-            tot_mc += d.mc
-            tot_giorni += d.giorni
+        riepilogo = riepiloga_acqua(self.dati_acqua)
+        self.lbl_totale_euro.setText(formatta_valore(riepilogo.importo, "€ {:.2f}"))
+        self.lbl_totale_mc.setText(formatta_valore(riepilogo.consumo, "{:f} mc"))
+        self.lbl_costo_unitario.setText(formatta_valore(riepilogo.prezzo_unitario, "€ {:.3f} / mc"))
+        self.lbl_stima_anno.setText(formatta_valore(riepilogo.proiezione_annua, "€ {:.2f}"))
 
-        self.lbl_totale_euro.setText(f"€ {tot_euro:.2f}")
-        self.lbl_totale_mc.setText(f"{tot_mc:.1f} mc")
-
-        if tot_mc > 0:
-            medio_unitario = tot_euro / tot_mc
-            self.lbl_costo_unitario.setText(f"€ {medio_unitario:.3f} / mc")
-        else:
-            self.lbl_costo_unitario.setText("---")
-
-        if tot_giorni > 0:
-            media_giornaliera_euro = tot_euro / tot_giorni
-            proiezione = media_giornaliera_euro * 365
-            self.lbl_stima_anno.setText(f"€ {proiezione:.2f}")
-
-        labels = [d.periodo for d in self.dati_acqua]
-
-        costi_die = [d.costo_die for d in self.dati_acqua]
+        dati_grafico = [d for d in self.dati_acqua if d.giorni > 0]
+        labels = [d.periodo for d in dati_grafico]
+        posizioni = range(len(dati_grafico))
+        costi = [(i, float(d.costo_die)) for i, d in enumerate(dati_grafico) if d.costo_die is not None]
         self.grafico_costi.axes.clear()
-        bars = self.grafico_costi.axes.bar(labels, costi_die, color="#5DADE2")
+        bars = self.grafico_costi.axes.bar([i for i, _ in costi], [valore for _, valore in costi], color="#5DADE2")
+        self.grafico_costi.axes.set_xticks(posizioni, labels)
         self.grafico_costi.axes.set_title("Costo Reale Giornaliero (€ al giorno)")
         self.grafico_costi.axes.grid(axis='y', linestyle='--', alpha=0.5)
         self.grafico_costi.axes.bar_label(bars, fmt='%.2f €', padding=3)
         self.grafico_costi.draw()
 
-        consumi = [d.mc for d in self.dati_acqua]
+        consumi = [float(d.mc) if d.mc is not None else float("nan") for d in dati_grafico]
         self.grafico_consumi.axes.clear()
-        self.grafico_consumi.axes.plot(labels, consumi, marker='o', linestyle='-', color='#1ABC9C', linewidth=2)
-        self.grafico_consumi.axes.fill_between(labels, consumi, color='#1ABC9C', alpha=0.1)
+        self.grafico_consumi.axes.plot(posizioni, consumi, marker='o', linestyle='-', color='#1ABC9C', linewidth=2)
+        self.grafico_consumi.axes.fill_between(posizioni, consumi, color='#1ABC9C', alpha=0.1)
+        self.grafico_consumi.axes.set_xticks(posizioni, labels)
         self.grafico_consumi.axes.set_title("Volume Consumato (mc)")
         self.grafico_consumi.axes.grid(True, linestyle='--', alpha=0.5)
-        for i, txt in enumerate(consumi):
-            self.grafico_consumi.axes.annotate(
-                f"{txt}", (labels[i], consumi[i]), textcoords="offset points", xytext=(0, 10), ha='center')
+        for i, d in enumerate(dati_grafico):
+            if d.mc is not None:
+                self.grafico_consumi.axes.annotate(
+                    f"{d.mc:f}", (i, consumi[i]), textcoords="offset points", xytext=(0, 10), ha='center')
         self.grafico_consumi.draw()

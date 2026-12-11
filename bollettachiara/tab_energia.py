@@ -7,6 +7,7 @@ qui si orchestrano worker su QThreadPool, presentazione e validazione.
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -23,9 +24,12 @@ from PyQt6.QtWidgets import (
 )
 
 from . import parser
-from .common import MplCanvas, crea_box_statistica, esporta_pdf_riepilogo, stile_pulsante
+from .common import MplCanvas, crea_box_statistica, esporta_pdf_riepilogo, formatta_valore, stile_pulsante
 from .lavoratori import avvia_parsing
 from .percorsi import destinazione_portatile
+from .statistiche import raggruppa_mesi_energia, riepiloga_energia
+
+_ETICHETTE_UNITA = {"kwh": "kWh", "smc": "Smc", "mc": "Smc"}
 
 
 class EnergiaTab(QWidget):
@@ -85,6 +89,7 @@ class EnergiaTab(QWidget):
         colonne = ["Mese", "Totale Lordo", "Canone RAI", "Netto (Energia)", "Consumo", "Prezzo Unit.", "File Origine"]
         self.table.setColumnCount(len(colonne))
         self.table.setHorizontalHeaderLabels(colonne)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -121,10 +126,10 @@ class EnergiaTab(QWidget):
         lbl_sec1.setStyleSheet("font-size: 12px; font-weight: bold; color: #7F8C8D; letter-spacing: 1px; border: none;")
         stats_layout.addWidget(lbl_sec1)
 
-        self.lbl_totale_soldi = QLabel("€ 0.00")
+        self.lbl_totale_soldi = QLabel("—")
         stats_layout.addWidget(crea_box_statistica("Totale Netto", self.lbl_totale_soldi, "#27AE60"))
 
-        self.lbl_totale_consumi = QLabel("0")
+        self.lbl_totale_consumi = QLabel("—")
         stats_layout.addWidget(crea_box_statistica("Totale Consumi", self.lbl_totale_consumi, "#2C3E50"))
 
         self.lbl_totale_rai = QLabel("€ 0.00")
@@ -136,10 +141,10 @@ class EnergiaTab(QWidget):
         lbl_sec2.setStyleSheet("font-size: 12px; font-weight: bold; color: #7F8C8D; letter-spacing: 1px; border: none;")
         stats_layout.addWidget(lbl_sec2)
 
-        self.lbl_media_spesa = QLabel("€ 0.00")
-        stats_layout.addWidget(crea_box_statistica("Spesa Media Mensile", self.lbl_media_spesa, "#333"))
+        self.lbl_media_spesa = QLabel("—")
+        stats_layout.addWidget(crea_box_statistica("Spesa media per voce", self.lbl_media_spesa, "#333"))
 
-        self.lbl_prezzo_medio = QLabel("---")
+        self.lbl_prezzo_medio = QLabel("—")
         stats_layout.addWidget(crea_box_statistica(
             "Prezzo Medio Unitario", self.lbl_prezzo_medio, "#2980B9", font_size="22px"))
 
@@ -155,8 +160,15 @@ class EnergiaTab(QWidget):
 
     def setup_tab_consumi(self):
         layout = QVBoxLayout()
-        self.canvas_consumi = MplCanvas(self, width=5, height=4, dpi=100)
-        layout.addWidget(self.canvas_consumi)
+        self.lbl_consumi_vuoti = QLabel("Nessun consumo con periodo e unità riconosciuti.")
+        layout.addWidget(self.lbl_consumi_vuoti)
+        self.canvas_consumi = {
+            "kwh": MplCanvas(self, width=5, height=3, dpi=100),
+            "smc": MplCanvas(self, width=5, height=3, dpi=100),
+        }
+        for canvas in self.canvas_consumi.values():
+            canvas.hide()
+            layout.addWidget(canvas)
         self.tab_consumi.setLayout(layout)
 
     def reset_tutto(self):
@@ -165,16 +177,13 @@ class EnergiaTab(QWidget):
         self.table.setRowCount(0)
         self.table.setColumnHidden(2, True)
 
-        self.canvas_costi.axes.clear()
-        self.canvas_costi.draw()
-        self.canvas_consumi.axes.clear()
-        self.canvas_consumi.draw()
+        self.aggiorna_grafici([])
 
-        self.lbl_totale_soldi.setText("€ 0.00")
-        self.lbl_totale_consumi.setText("0")
+        self.lbl_totale_soldi.setText("—")
+        self.lbl_totale_consumi.setText("—")
         self.lbl_totale_rai.setText("€ 0.00")
-        self.lbl_media_spesa.setText("€ 0.00")
-        self.lbl_prezzo_medio.setText("---")
+        self.lbl_media_spesa.setText("—")
+        self.lbl_prezzo_medio.setText("—")
 
     def carica_multipli_pdf(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Seleziona Bollette", "", "PDF Files (*.pdf)")
@@ -215,16 +224,6 @@ class EnergiaTab(QWidget):
 
     def _riempi_tabella(self, records):
         self.table.setRowCount(0)
-        trovato_rai = any(r.rai > 0 for r in records)
-        unita_rilevata = ""
-        conta_kwh = sum(1 for r in records if r.unita == "kwh")
-        conta_smc = sum(1 for r in records if r.unita in ("smc", "mc"))
-        if conta_kwh >= conta_smc and conta_kwh > 0:
-            unita_rilevata = "kwh"
-        elif conta_smc > 0:
-            unita_rilevata = "smc"
-
-        somma_netta = somma_consumi = somma_rai = 0.0
 
         for rec in records:
             row = self.table.rowCount()
@@ -237,49 +236,43 @@ class EnergiaTab(QWidget):
                 item_mese.setToolTip("; ".join(rec.avvisi) if rec.avvisi else "Dati parziali")
             self.table.setItem(row, 0, item_mese)
 
-            self.table.setItem(row, 1, QTableWidgetItem(f"€ {rec.lordo:.2f}"))
+            self.table.setItem(row, 1, QTableWidgetItem(formatta_valore(rec.lordo, "€ {:.2f}")))
 
             item_rai = QTableWidgetItem(f"€ {rec.rai:.2f}")
-            if rec.rai > 0:
+            if rec.rai != 0:
                 item_rai.setForeground(QColor("#C0392B"))
             self.table.setItem(row, 2, item_rai)
 
-            item_netto = QTableWidgetItem(f"€ {rec.netto:.2f}")
+            item_netto = QTableWidgetItem(formatta_valore(rec.netto, "€ {:.2f}"))
             item_netto.setFont(QFont("Arial", weight=QFont.Weight.Bold))
             self.table.setItem(row, 3, item_netto)
 
-            consumo_str = f"{rec.consumo} {rec.unita}" if rec.consumo > 0 else "---"
+            unita = _ETICHETTE_UNITA.get(rec.unita, "?")
+            consumo_str = formatta_valore(rec.consumo, "{:f}") + (f" {unita}" if rec.consumo is not None else "")
             item_cons = QTableWidgetItem(consumo_str)
-            if rec.consumo <= 0:
+            if rec.consumo is None or rec.unita == "?":
                 item_cons.setForeground(QColor("#E67E22"))
             self.table.setItem(row, 4, item_cons)
 
-            p_unit = rec.netto / rec.consumo if rec.consumo > 0 else 0
-            item_prz = QTableWidgetItem(f"€ {p_unit:.3f}")
+            p_unit = rec.netto / rec.consumo if rec.netto is not None and rec.consumo and rec.unita != "?" else None
+            item_prz = QTableWidgetItem(formatta_valore(p_unit, f"€ {{:.3f}} / {unita}"))
             item_prz.setForeground(QColor("#2980B9"))
             self.table.setItem(row, 5, item_prz)
 
             self.table.setItem(row, 6, QTableWidgetItem(rec.nome_file))
 
-            somma_netta += rec.netto
-            somma_consumi += rec.consumo
-            somma_rai += rec.rai
-
-        if trovato_rai:
-            self.table.setColumnHidden(2, False)
-
-        self.lbl_totale_soldi.setText(f"€ {somma_netta:.2f}")
-        self.lbl_totale_consumi.setText(f"{somma_consumi:.1f} {unita_rilevata}")
-        self.lbl_totale_rai.setText(f"€ {somma_rai:.2f}")
-
-        avg_cost = somma_netta / len(records) if records else 0
-        self.lbl_media_spesa.setText(f"€ {avg_cost:.2f}")
-
-        if somma_consumi > 0:
-            glob_avg = somma_netta / somma_consumi
-            self.lbl_prezzo_medio.setText(f"€ {glob_avg:.3f} / {unita_rilevata}")
-
-        self.aggiorna_grafici(records, unita_rilevata)
+        self.table.setColumnHidden(2, not any(r.rai != 0 for r in records))
+        riepilogo = riepiloga_energia(records)
+        self.lbl_totale_soldi.setText(formatta_valore(riepilogo.netto, "€ {:.2f}"))
+        self.lbl_totale_rai.setText(f"€ {riepilogo.rai:.2f}")
+        self.lbl_media_spesa.setText(formatta_valore(riepilogo.media_per_voce, "€ {:.2f}"))
+        consumi = [f"{valore:f} {_ETICHETTE_UNITA[u]}" for u, valore in riepilogo.consumi.items()
+                   if valore is not None]
+        prezzi = [f"€ {valore:.3f} / {_ETICHETTE_UNITA[u]}" for u, valore in riepilogo.prezzi_unitari.items()
+                  if valore is not None]
+        self.lbl_totale_consumi.setText("\n".join(consumi) or "—")
+        self.lbl_prezzo_medio.setText("\n".join(prezzi) or "—")
+        self.aggiorna_grafici(records)
 
     def _mostra_avvisi(self, records, saltati):
         messaggi = []
@@ -306,14 +299,14 @@ class EnergiaTab(QWidget):
 
         sezioni = [
             ("DATI E TOTALI", [
-                ("Numero Bollette", str(len(self.dati_ordinati)), None),
+                ("Voci analizzate", str(len(self.dati_ordinati)), None),
                 ("Totale Spesa (Netto)", self.lbl_totale_soldi.text(), "#27AE60"),
-                ("Totale Consumi", self.lbl_totale_consumi.text(), None),
+                ("Totale Consumi", self.lbl_totale_consumi.text().replace("\n", "   |   "), None),
                 ("Totale Canone RAI", self.lbl_totale_rai.text(), "#C0392B"),
             ]),
             ("INDICATORI DI PERFORMANCE", [
-                ("Spesa Media Mensile", self.lbl_media_spesa.text(), None),
-                ("Prezzo Medio Unitario", self.lbl_prezzo_medio.text(), "#2980B9"),
+                ("Spesa media per voce", self.lbl_media_spesa.text(), None),
+                ("Prezzo Medio Unitario", self.lbl_prezzo_medio.text().replace("\n", "   |   "), "#2980B9"),
             ]),
         ]
 
@@ -324,32 +317,31 @@ class EnergiaTab(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "Errore ReportLab", f"Errore durante la creazione del PDF:\n{str(e)}")
 
-    def aggiorna_grafici(self, dati, unita):
-        if not dati:
-            return
-
-        labels = [d.display for d in dati]
-        valori_soldi = [d.netto for d in dati]
-        valori_consumi = [d.consumo for d in dati]
-
+    def aggiorna_grafici(self, dati):
+        riepiloghi = raggruppa_mesi_energia(dati)
+        mesi = [mese.strftime("%m/%Y") for mese in riepiloghi]
+        costi = [(mese, float(r.netto)) for mese, r in zip(mesi, riepiloghi.values()) if r.netto is not None]
         ax_costi = self.canvas_costi.axes
         ax_costi.clear()
-        bars = ax_costi.bar(labels, valori_soldi, color='#2ECC71', alpha=0.8)
-        ax_costi.set_title('Andamento Costi Netti (€)', fontsize=14, fontweight='bold', color='#333')
+        bars = ax_costi.bar([mese for mese, _ in costi], [valore for _, valore in costi], color='#2ECC71', alpha=0.8)
+        ax_costi.set_title('Costi netti per mese di inizio periodo (€)', fontsize=14, fontweight='bold', color='#333')
         ax_costi.grid(True, axis='y', linestyle='--', alpha=0.5)
         ax_costi.tick_params(axis='x', rotation=30, labelsize=10)
-        ax_costi.bar_label(bars, fmt='€ %.0f', padding=3)
+        ax_costi.bar_label(bars, fmt='€ %.2f', padding=3)
         self.canvas_costi.draw()
 
-        ax_cons = self.canvas_consumi.axes
-        ax_cons.clear()
-        titolo = f'Andamento Consumi ({unita})' if unita else 'Andamento Consumi'
-        ax_cons.plot(labels, valori_consumi, marker='o', linestyle='-', color='#3498DB', linewidth=3)
-        ax_cons.fill_between(labels, valori_consumi, color='#3498DB', alpha=0.1)
-        ax_cons.set_title(titolo, fontsize=14, fontweight='bold', color='#333')
-        ax_cons.grid(True, linestyle='--', alpha=0.5)
-        ax_cons.tick_params(axis='x', rotation=30, labelsize=10)
-        for i, txt in enumerate(valori_consumi):
-            ax_cons.annotate(f"{txt}", (labels[i], valori_consumi[i]), textcoords="offset points",
-                             xytext=(0, 10), ha='center', fontweight='bold', color='#2C3E50')
-        self.canvas_consumi.draw()
+        presenti = False
+        for unita, canvas in self.canvas_consumi.items():
+            valori = [r.consumi[unita] for r in riepiloghi.values()]
+            disponibile = any(valore is not None for valore in valori)
+            canvas.setVisible(disponibile)
+            canvas.axes.clear()
+            if disponibile:
+                presenti = True
+                y = [float(valore) if valore is not None else float("nan") for valore in valori]
+                canvas.axes.plot(mesi, y, marker='o', color='#3498DB', linewidth=2)
+                canvas.axes.set_title(f"Consumi per mese di inizio periodo ({_ETICHETTE_UNITA[unita]})")
+                canvas.axes.grid(True, linestyle='--', alpha=0.5)
+                canvas.axes.tick_params(axis='x', rotation=30, labelsize=10)
+                canvas.draw()
+        self.lbl_consumi_vuoti.setVisible(not presenti)

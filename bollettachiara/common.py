@@ -6,6 +6,7 @@ multi-pagina.
 """
 import logging
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import matplotlib
@@ -25,6 +26,11 @@ except ImportError:
     REPORTLAB_OK = False
 
 log = logging.getLogger(__name__)
+
+
+def formatta_valore(valore: Decimal | None, formato: str) -> str:
+    """Mostra un valore assente con un trattino, conservando gli zeri."""
+    return formato.format(valore) if valore is not None else "—"
 
 
 def estrai_testo(path, max_pagine=2):

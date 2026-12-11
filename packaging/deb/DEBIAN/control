@@ -3,6 +3,7 @@ Version: __VERSION__
 Section: utils
 Priority: optional
 Architecture: amd64
+Depends: libc6, libegl1, libgl1, libxcb-cursor0, libxkbcommon-x11-0
 Maintainer: Enkas79 <enkas79@gmail.com>
 Description: Analizzatore bollette Luce, Gas e Acqua da PDF
  BollettaChiara estrae i dati dalle bollette PDF (Luce, Gas, Acqua),

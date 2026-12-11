@@ -1,0 +1,245 @@
+name: Compila e rilascia BollettaChiara
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - version.txt
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    name: Leggi e valida la versione
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: read
+        shell: bash
+        run: |
+          VERSION=$(sed 's/\r$//' version.txt)
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::version.txt deve contenere una sola versione nel formato X.Y.Z"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Compila installer e portatile Windows
+    needs: version
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Installa le dipendenze Python
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Compila con PyInstaller
+        shell: pwsh
+        run: |
+          $buildArgs = @(
+              '--onedir', '--noconsole', '--name', 'BollettaChiara',
+              '--add-data', 'version.txt:.'
+          )
+          if (Test-Path -LiteralPath 'icon.ico' -PathType Leaf) {
+              $buildArgs += @('--icon', 'icon.ico', '--add-data', 'icon.ico:.')
+          }
+          python -m PyInstaller @buildArgs main.py
+
+      - name: Genera lo script Inno Setup
+        shell: pwsh
+        run: |
+          $iconLine = ''
+          if (Test-Path -LiteralPath 'icon.ico' -PathType Leaf) {
+              $iconLine = 'SetupIconFile=icon.ico'
+          }
+          @"
+          [Setup]
+          AppId=BollettaChiara
+          AppName=BollettaChiara
+          AppVersion=$env:VERSION
+          AppPublisher=Enkas79
+          DefaultDirName={autopf}\BollettaChiara
+          DefaultGroupName=BollettaChiara
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          OutputDir=Output_Installer
+          OutputBaseFilename=BollettaChiara-Setup-$env:VERSION
+          Compression=lzma2
+          SolidCompression=yes
+          PrivilegesRequired=admin
+          $iconLine
+
+          [Files]
+          Source: "dist\BollettaChiara\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\BollettaChiara"; Filename: "{app}\BollettaChiara.exe"
+          Name: "{autodesktop}\BollettaChiara"; Filename: "{app}\BollettaChiara.exe"
+          "@ | Set-Content -LiteralPath setup_config.iss -Encoding utf8
+
+      - name: Compila l'installer con Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc setup_config.iss
+
+      - name: Crea l'archivio portatile ZIP
+        shell: pwsh
+        run: |
+          $nome = "BollettaChiara_Portable_v${env:VERSION}_win64"
+          $cartella = "portable_stage\$nome"
+          New-Item -ItemType Directory -Force -Path "$cartella\data" | Out-Null
+          Copy-Item -Path 'dist\BollettaChiara\*' -Destination $cartella -Recurse
+          Set-Content -LiteralPath "$cartella\portable.txt" -Encoding utf8 -Value (
+              "Modalita portatile: i log e i file salvati per impostazione predefinita si trovano in ./data."
+          )
+          tar.exe -a -cf "$nome.zip" -C portable_stage $nome
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pacchetti-windows
+          path: |
+            Output_Installer/BollettaChiara-Setup-${{ env.VERSION }}.exe
+            BollettaChiara_Portable_v${{ env.VERSION }}_win64.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  build-linux:
+    name: Compila pacchetto e portatile Linux
+    needs: version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Installa le dipendenze di sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick dpkg-dev libegl1 libgl1 libxcb-cursor0 libxkbcommon-x11-0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Installa le dipendenze Python
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Compila con PyInstaller
+        shell: bash
+        run: |
+          ICON_ARGS=()
+          if [[ -f icon.ico ]]; then
+            ICON_ARGS=(--icon icon.ico --add-data icon.ico:.)
+          fi
+          python -m PyInstaller --onedir --noconsole --name bollettachiara \
+            --add-data version.txt:. "${ICON_ARGS[@]}" main.py
+
+      - name: Crea il pacchetto Debian
+        shell: bash
+        run: |
+          DEB_DIR=packaging/deb/build
+          mkdir -p "$DEB_DIR"/{DEBIAN,opt/BollettaChiara,usr/bin,usr/share/applications}
+          sed "s/__VERSION__/$VERSION/" packaging/deb/DEBIAN/control > "$DEB_DIR/DEBIAN/control"
+          cp -a dist/bollettachiara/. "$DEB_DIR/opt/BollettaChiara/"
+          ln -s /opt/BollettaChiara/bollettachiara "$DEB_DIR/usr/bin/bollettachiara"
+          cp packaging/deb/usr/share/applications/bollettachiara.desktop "$DEB_DIR/usr/share/applications/"
+
+          if [[ -f icon.ico ]]; then
+            ICON_DIR="$DEB_DIR/usr/share/icons/hicolor/256x256/apps"
+            mkdir -p "$ICON_DIR"
+            convert 'icon.ico[0]' -resize 256x256 -background none -gravity center \
+              -extent 256x256 "$ICON_DIR/bollettachiara.png"
+          else
+            ICON_DIR="$DEB_DIR/usr/share/icons/hicolor/scalable/apps"
+            mkdir -p "$ICON_DIR"
+            cp bollettachiara.svg "$ICON_DIR/"
+          fi
+
+          dpkg-deb --build --root-owner-group "$DEB_DIR" "bollettachiara_${VERSION}_amd64.deb"
+
+      - name: Crea l'archivio portatile TAR.GZ
+        shell: bash
+        run: |
+          NOME="BollettaChiara_Portable_v${VERSION}_linux_amd64"
+          CARTELLA="portable_stage/$NOME"
+          mkdir -p "$CARTELLA/data"
+          cp -a dist/bollettachiara/. "$CARTELLA/"
+          printf '%s\n' 'Modalita portatile: i log e i file salvati per impostazione predefinita si trovano in ./data.' \
+            > "$CARTELLA/portable.txt"
+          tar -czf "$NOME.tar.gz" -C portable_stage "$NOME"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pacchetti-linux
+          path: |
+            bollettachiara_${{ env.VERSION }}_amd64.deb
+            BollettaChiara_Portable_v${{ env.VERSION }}_linux_amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    name: Pubblica la GitHub Release
+    needs: [version, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: bollettachiara-release-v${{ needs.version.outputs.version }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verifica il commit del tag esistente
+        shell: bash
+        run: |
+          TAG="refs/tags/v$VERSION"
+          if git show-ref --verify --quiet "$TAG" && [[ "$(git rev-parse "$TAG^{commit}")" != "$GITHUB_SHA" ]]; then
+            echo "::error::v$VERSION appartiene a un altro commit. Incrementa version.txt prima di pubblicare."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: pacchetti-*
+          path: assets
+          merge-multiple: true
+
+      - name: Pubblica i quattro pacchetti
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          name: BollettaChiara v${{ env.VERSION }}
+          body: Aggiornamento rilasciato automaticamente tramite GitHub Actions.
+          fail_on_unmatched_files: true
+          files: |
+            assets/BollettaChiara-Setup-${{ env.VERSION }}.exe
+            assets/BollettaChiara_Portable_v${{ env.VERSION }}_win64.zip
+            assets/bollettachiara_${{ env.VERSION }}_amd64.deb
+            assets/BollettaChiara_Portable_v${{ env.VERSION }}_linux_amd64.tar.gz

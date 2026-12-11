@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
 
 from .common import MplCanvas, esporta_pdf_riepilogo, stile_pulsante
 from .lavoratori import avvia_parsing
+from .percorsi import destinazione_portatile
 
 
 class AcquaTab(QWidget):
@@ -171,7 +172,7 @@ class AcquaTab(QWidget):
             return
 
         file_path, _ = QFileDialog.getSaveFileName(
-            self, "Salva Riepilogo ATS", "Riepilogo_Acqua_ATS.pdf", "PDF Files (*.pdf)")
+            self, "Salva Riepilogo ATS", destinazione_portatile("Riepilogo_Acqua_ATS.pdf"), "PDF Files (*.pdf)")
 
         if not file_path:
             return

@@ -6,6 +6,7 @@ Tutto il networking vive in QThread: il main thread riceve solo segnali.
 """
 import json
 import logging
+import sys
 import urllib.request
 from pathlib import Path
 from urllib.error import URLError
@@ -13,6 +14,7 @@ from urllib.error import URLError
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
+from .percorsi import cartella_portatile, destinazione_portatile
 from .versioni import confronta_versioni, leggi_versione_locale
 
 log = logging.getLogger(__name__)
@@ -56,12 +58,20 @@ class VerificaAggiornamentoThread(QThread):
 
     @staticmethod
     def _scegli_asset(assets):
-        """Preferisce .exe (Windows), poi .dmg, poi .deb."""
-        for est in (".exe", ".dmg", ".deb"):
-            for a in assets:
-                nome = str(a.get("name", ""))
-                if nome.lower().endswith(est):
-                    return str(a.get("browser_download_url", ""))
+        """Seleziona il pacchetto della piattaforma e del tipo di installazione."""
+        portatile = cartella_portatile() is not None
+        if sys.platform == "win32":
+            estensione = "_win64.zip" if portatile else ".exe"
+        elif sys.platform == "linux":
+            estensione = "_linux_amd64.tar.gz" if portatile else ".deb"
+        elif sys.platform == "darwin" and not portatile:
+            estensione = ".dmg"
+        else:
+            return ""
+        for asset in assets:
+            nome = str(asset.get("name", ""))
+            if nome.lower().endswith(estensione):
+                return str(asset.get("browser_download_url", ""))
         return ""
 
 
@@ -107,7 +117,7 @@ def controlla_aggiornamenti(parent, automatico=False):
         if changelog:
             testo += f"<p><b>Novità:</b><br>{changelog.replace(chr(10), '<br>')}</p>"
         if url:
-            testo += "<p>Vuoi scaricare il nuovo installer?</p>"
+            testo += "<p>Vuoi scaricare il nuovo pacchetto?</p>"
             box = QMessageBox(parent)
             box.setWindowTitle("Aggiornamento disponibile")
             box.setTextFormat(box.TextFormat.RichText)
@@ -138,14 +148,17 @@ def controlla_aggiornamenti(parent, automatico=False):
 
 def _scarica(parent, url, versione):
     nome = url.rsplit("/", 1)[-1] or f"BollettaChiara-{versione}.bin"
-    destinazione, _ = QFileDialog.getSaveFileName(parent, "Salva aggiornamento", nome)
+    destinazione, _ = QFileDialog.getSaveFileName(parent, "Salva aggiornamento", destinazione_portatile(nome))
     if not destinazione:
         return
     thread = DownloadAggiornamentoThread(url, destinazione, parent)
 
     def _on_fine(path):
-        QMessageBox.information(parent, "Download completato",
-                                f"Installer salvato in:\n{path}\n\nEseguilo per aggiornare.")
+        if cartella_portatile() is not None:
+            istruzioni = "Estrai l'archivio in una nuova cartella e trasferisci i tuoi file dalla cartella data."
+        else:
+            istruzioni = "Apri il pacchetto per aggiornare."
+        QMessageBox.information(parent, "Download completato", f"Pacchetto salvato in:\n{path}\n\n{istruzioni}")
 
     thread.segnali.download_finito.connect(_on_fine)
     thread.segnali.errore.connect(lambda m: QMessageBox.warning(parent, "Download fallito", m))

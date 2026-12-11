@@ -3,7 +3,7 @@
 ## 1. Stack e Contesto Principale
 * **Linguaggio Principale:** Python 3.9+ (Focus assoluto, type hints PEP 484 obbligatori, standard OOP).
 * **Framework GUI:** Esclusivamente **PyQt6** o **PySide6** (Non usare Tkinter, CustomTkinter, Flet o altri framework).
-* **Controllo Versione & CI/CD:** GitHub Actions (Build ed esecutabili multi-piattaforma generati da PyInstaller / NSIS).
+* **Controllo Versione & CI/CD:** GitHub Actions (PyInstaller, Inno Setup e dpkg-deb).
 * **Linguaggi Secondari (uso RARO):** PHP, JavaScript, Java. Usali solo se esplicitamente richiesto per integrazioni esterne.
 
 ## 2. Componenti Obbligatori dell'Interfaccia (GUI)
@@ -16,7 +16,7 @@
 
 ## 3. Gestione Versioni, Release & Autoupdate
 * **File di Versione:** Il file `version.txt` situato nella root del progetto contiene il numero di versione corrente (es. `1.0.0`).
-* **Trigger di Build:** Ogni volta che si apportano modifiche, fix o nuove funzionalità ai file di codice, **aggiorna sempre il numero di versione in `version.txt`** (incrementando patch o minor). Questo scatena automaticamente la build degli installer via `.github/workflows/build-installers.yml`.
+* **Trigger di Build:** Ogni volta che si apportano modifiche, fix o nuove funzionalità ai file di codice, **aggiorna sempre il numero di versione in `version.txt`** (incrementando patch o minor). Su `main`, la modifica avvia `.github/workflows/release.yml`, che pubblica i pacchetti Windows e Linux.
 * **Sistema di Autoupdate:**
   * **Verifica Automatica all'Avvio:** L'applicazione deve verificare in background (tramite API GitHub Releases o endpoint dedicato) la presenza di nuove versioni confrontando la versione remota con quella locale in `version.txt`.
   * **Notifica e Download:** Se disponibile una nuova release, mostrare un dialogo informativo (`QMessageBox` o dialogo custom con changelog) chiedendo conferma all'utente.

@@ -3,15 +3,16 @@
 Stdlib-only: testabile con pytest senza GUI né rete.
 """
 import re
+import sys
 from pathlib import Path
 
 
 def leggi_versione_locale(root=None):
-    """Legge version.txt dalla root del progetto (default: parent del pacchetto)."""
+    """Legge version.txt dalla cartella indicata, dal bundle o dai sorgenti."""
     if root is None:
-        root = Path(__file__).resolve().parent.parent
+        root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     try:
-        return (root / "version.txt").read_text(encoding="utf-8").strip()
+        return (Path(root) / "version.txt").read_text(encoding="utf-8").strip()
     except OSError:
         return None
 

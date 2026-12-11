@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 from . import parser
 from .common import MplCanvas, crea_box_statistica, esporta_pdf_riepilogo, stile_pulsante
 from .lavoratori import avvia_parsing
+from .percorsi import destinazione_portatile
 
 
 class EnergiaTab(QWidget):
@@ -297,7 +298,7 @@ class EnergiaTab(QWidget):
             QMessageBox.warning(self, "Attenzione", "Nessun dato da esportare.\nCarica prima le bollette.")
             return
 
-        nome_suggerito = f"Riepilogo_{self.tipo_bolletta}.pdf"
+        nome_suggerito = destinazione_portatile(f"Riepilogo_{self.tipo_bolletta}.pdf")
         file_path, _ = QFileDialog.getSaveFileName(self, "Salva Riepilogo", nome_suggerito, "PDF Files (*.pdf)")
 
         if not file_path:

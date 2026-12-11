@@ -12,9 +12,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
     QFileDialog,
-    QLabel,
     QMessageBox,
-    QScrollArea,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -22,8 +20,9 @@ from PyQt6.QtWidgets import (
 
 from . import parser
 from .common import MplCanvas, esporta_pdf_riepilogo, formatta_valore
+from .grafico_consumi import SerieConsumo, VistaGraficoConsumi, prepara_serie_consumo
 from .percorsi import destinazione_portatile
-from .statistiche import raggruppa_mesi_energia, riepiloga_energia
+from .statistiche import _GRUPPO_CONSUMO, raggruppa_mesi_energia, riepiloga_energia
 from .tema import TemaPalette
 from .widget_comuni import KpiCard, NumericTableItem, SchedaBase
 
@@ -82,36 +81,16 @@ class EnergiaTab(SchedaBase):
         self.canvas_costi = MplCanvas(self, width=5.0, height=4.0, dpi=100)
         layout_costi.addWidget(self.canvas_costi)
 
-        scroll_consumi = QScrollArea(self.tab_consumi)
-        scroll_consumi.setWidgetResizable(True)
-        contenitore = QWidget()
-        layout_consumi = QVBoxLayout(contenitore)
-        layout_consumi.setContentsMargins(8, 8, 8, 8)
-        layout_consumi.setSpacing(12)
-
-        self.lbl_consumi_vuoti = QLabel("Nessun consumo con periodo e unità riconosciuti.")
-        self.lbl_consumi_vuoti.setObjectName("EmptySubtitle")
-        self.lbl_consumi_vuoti.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout_consumi.addWidget(self.lbl_consumi_vuoti)
-
-        self.canvas_consumi: dict[str, MplCanvas] = {
-            "kwh": MplCanvas(self, width=5.0, height=3.2, dpi=100),
-            "smc": MplCanvas(self, width=5.0, height=3.2, dpi=100),
-        }
-        for canvas in self.canvas_consumi.values():
-            canvas.hide()
-            layout_consumi.addWidget(canvas)
-        layout_consumi.addStretch()
-
-        scroll_consumi.setWidget(contenitore)
         tab_consumi_layout = QVBoxLayout(self.tab_consumi)
         tab_consumi_layout.setContentsMargins(0, 0, 0, 0)
-        tab_consumi_layout.addWidget(scroll_consumi)
+        self.vista_consumi = VistaGraficoConsumi(("kwh", "smc"), self.tab_consumi)
+        self.canvas_consumi = self.vista_consumi.canvases
+        self.lbl_consumi_vuoti = self.vista_consumi.lbl_vuoto
+        tab_consumi_layout.addWidget(self.vista_consumi)
 
     def _aggiorna_tema_contenuti(self, palette: TemaPalette) -> None:
         self.canvas_costi.applica_tema(palette)
-        for canvas in self.canvas_consumi.values():
-            canvas.applica_tema(palette)
+        self.vista_consumi.applica_tema(palette)
         if self.dati_ordinati:
             self._riempi_tabella(self.dati_ordinati)
             self.aggiorna_grafici(self.dati_ordinati)
@@ -137,6 +116,19 @@ class EnergiaTab(SchedaBase):
         self.aggiorna_grafici(typed_records)
         self._mostra_avvisi(typed_records, saltati, annullato)
 
+    def _su_filtri_cambiati(self, indici_visibili: list[int]) -> None:
+        if not self.dati_ordinati:
+            self.vista_consumi.pulisci()
+            return
+        filtrati = [self.dati_ordinati[i] for i in indici_visibili if 0 <= i < len(self.dati_ordinati)]
+        filtro_attivo = bool(self.txt_filtro.text().strip() or self.chk_solo_avvisi.isChecked())
+        msg = (
+            "Nessun consumo corrispondente ai filtri attivi."
+            if filtro_attivo
+            else "Nessun consumo con periodo e unità riconosciuti."
+        )
+        self._aggiorna_grafico_consumi(filtrati, messaggio_vuoto=msg)
+
     def _riempi_tabella(self, records: list[parser.BollettaEnergia]) -> None:
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
@@ -147,7 +139,7 @@ class EnergiaTab(SchedaBase):
         font_grassetto = QFont()
         font_grassetto.setBold(True)
 
-        for rec in records:
+        for idx, rec in enumerate(records):
             row = self.table.rowCount()
             self.table.insertRow(row)
 
@@ -159,6 +151,7 @@ class EnergiaTab(SchedaBase):
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             )
             item_mese.setData(Qt.ItemDataRole.UserRole + 1, rec.incerto)
+            item_mese.setData(Qt.ItemDataRole.UserRole + 2, idx)
             if rec.incerto:
                 item_mese.setForeground(colore_avviso)
                 item_mese.setToolTip("; ".join(rec.avvisi) if rec.avvisi else "Dati parziali")
@@ -310,23 +303,25 @@ class EnergiaTab(SchedaBase):
         self.canvas_costi.fig.tight_layout(pad=2.0)
         self.canvas_costi.draw_idle()
 
-        presenti = False
-        for unita, canvas in self.canvas_consumi.items():
-            valori = [r.consumi[unita] for r in riepiloghi.values()]
-            disponibile = any(valore is not None for valore in valori)
-            canvas.setVisible(disponibile)
-            if disponibile:
-                presenti = True
-                ax = canvas.prepara_grafico(f"Consumi per mese di inizio periodo ({_ETICHETTE_UNITA[unita]})")
-                y = [float(valore) if valore is not None else float("nan") for valore in valori]
-                ax.plot(mesi, y, marker="o", color=self._palette.chart_line_energy, linewidth=2.2)
-                ax.grid(True, linestyle="--", color=self._palette.chart_grid, alpha=0.7)
-                ax.tick_params(axis="x", rotation=30, labelsize=9)
-                validi = [v for v in y if v == v]
-                if validi and max(validi) > 0:
-                    ax.set_ylim(min(0.0, min(validi) * 1.1), max(validi) * 1.18)
-                canvas.fig.tight_layout(pad=2.0)
-                canvas.draw_idle()
-            else:
-                canvas.axes.clear()
-        self.lbl_consumi_vuoti.setVisible(not presenti)
+        self._aggiorna_grafico_consumi(dati)
+
+    def _aggiorna_grafico_consumi(
+        self,
+        dati: list[parser.BollettaEnergia],
+        messaggio_vuoto: str = "Nessun consumo con periodo e unità riconosciuti.",
+    ) -> None:
+        serie_map: dict[str, SerieConsumo] = {}
+        for unita in ("kwh", "smc"):
+            gruppo = [r for r in dati if _GRUPPO_CONSUMO.get(r.unita) == unita]
+            riep_unita = raggruppa_mesi_energia(gruppo)
+            mesi_unita = [mese.strftime("%m/%Y") for mese in riep_unita]
+            valori = [r.consumi[unita] for r in riep_unita.values()]
+            label_u = _ETICHETTE_UNITA[unita]
+            serie_map[unita] = prepara_serie_consumo(
+                etichette=mesi_unita,
+                valori=valori,
+                unita=label_u,
+                titolo=f"Consumi per mese di inizio periodo ({label_u})",
+                etichetta_asse_y=f"Consumo ({label_u})",
+            )
+        self.vista_consumi.aggiorna_serie(serie_map, messaggio_vuoto=messaggio_vuoto)

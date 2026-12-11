@@ -502,6 +502,38 @@ QLabel#EmptySubtitle {
     font-size: 13px;
 }
 
+/* Grafico Consumi */
+QFrame#ChartToolbar {
+    background-color: {{bg_app}};
+    border: 1px solid {{border}};
+    border-radius: 8px;
+}
+
+QFrame#ChartToolbar QPushButton[variant="segmented"] {
+    padding: 5px 12px;
+    font-size: 12px;
+    min-height: 18px;
+}
+
+QLabel#ChartSummaryPill {
+    background-color: {{bg_surface}};
+    color: {{text_secondary}};
+    border: 1px solid {{border}};
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QLabel#ChartEmptyLabel {
+    color: {{text_secondary}};
+    background-color: {{bg_app}};
+    border: 1px dashed {{border}};
+    border-radius: 8px;
+    font-size: 13px;
+    padding: 24px;
+}
+
 /* Banner Avvisi e Barra Progresso */
 QFrame#BannerAvvisi {
     background-color: {{warning_bg}};

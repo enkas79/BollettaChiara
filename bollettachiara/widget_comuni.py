@@ -596,11 +596,20 @@ class SchedaBase(QWidget):
         item = self.table.item(row, 0)
         return bool(item and item.data(Qt.ItemDataRole.UserRole + 1))
 
+    def _indice_record_riga(self, row: int) -> int | None:
+        item = self.table.item(row, 0)
+        val = item.data(Qt.ItemDataRole.UserRole + 2) if item is not None else None
+        return val if isinstance(val, int) else None
+
+    def _su_filtri_cambiati(self, indici_visibili: list[int]) -> None:
+        """Hook opzionale invocato quando cambiano le righe visibili in tabella."""
+
     def _applica_filtri_tabella(self) -> None:
         testo = self.txt_filtro.text().strip().lower()
         solo_avvisi = self.chk_solo_avvisi.isChecked()
         totale = self.table.rowCount()
         visibili = 0
+        indici_visibili: list[int] = []
 
         for row in range(totale):
             match_testo = True
@@ -614,6 +623,9 @@ class SchedaBase(QWidget):
             self.table.setRowHidden(row, not mostra)
             if mostra:
                 visibili += 1
+                idx = self._indice_record_riga(row)
+                if idx is not None:
+                    indici_visibili.append(idx)
 
         if totale == 0:
             self.lbl_conteggio.setText("0 voci")
@@ -621,6 +633,8 @@ class SchedaBase(QWidget):
             self.lbl_conteggio.setText(f"{totale} {'voce' if totale == 1 else 'voci'}")
         else:
             self.lbl_conteggio.setText(f"{visibili}/{totale} voci")
+
+        self._su_filtri_cambiati(indici_visibili)
 
     def reset_tutto(self) -> None:
         """Svuota i dati della scheda e torna all'empty state."""

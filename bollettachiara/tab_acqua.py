@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
 
 from . import parser
 from .common import MplCanvas, esporta_pdf_riepilogo, formatta_valore
+from .grafico_consumi import VistaGraficoConsumi, prepara_serie_consumo
 from .percorsi import destinazione_portatile
 from .statistiche import riepiloga_acqua
 from .tema import TemaPalette
@@ -76,13 +77,15 @@ class AcquaTab(SchedaBase):
         layout_costi.addWidget(self.grafico_costi)
 
         layout_consumi = QVBoxLayout(self.tab_consumi)
-        layout_consumi.setContentsMargins(8, 8, 8, 8)
-        self.grafico_consumi = MplCanvas(self, width=5.0, height=4.0, dpi=100)
-        layout_consumi.addWidget(self.grafico_consumi)
+        layout_consumi.setContentsMargins(0, 0, 0, 0)
+        self.vista_consumi = VistaGraficoConsumi(("mc",), self.tab_consumi)
+        self.vista_consumi.chk_media.setText("Mostra media")
+        self.grafico_consumi = self.vista_consumi.canvases["mc"]
+        layout_consumi.addWidget(self.vista_consumi)
 
     def _aggiorna_tema_contenuti(self, palette: TemaPalette) -> None:
         self.grafico_costi.applica_tema(palette)
-        self.grafico_consumi.applica_tema(palette)
+        self.vista_consumi.applica_tema(palette)
         if self.dati_acqua:
             self.aggiorna_interfaccia()
 
@@ -100,6 +103,19 @@ class AcquaTab(SchedaBase):
         self.dati_acqua = sorted(typed_records, key=lambda x: x.data_fine)
         self.aggiorna_interfaccia()
         self._mostra_avvisi(saltati, annullato)
+
+    def _su_filtri_cambiati(self, indici_visibili: list[int]) -> None:
+        if not self.dati_acqua:
+            self.vista_consumi.pulisci()
+            return
+        filtrati = [self.dati_acqua[i] for i in indici_visibili if 0 <= i < len(self.dati_acqua)]
+        filtro_attivo = bool(self.txt_filtro.text().strip() or self.chk_solo_avvisi.isChecked())
+        msg = (
+            "Nessun consumo corrispondente ai filtri attivi."
+            if filtro_attivo
+            else "Nessun consumo con periodo riconosciuto."
+        )
+        self._aggiorna_grafico_consumi(filtrati, messaggio_vuoto=msg)
 
     def _mostra_avvisi(self, saltati: list[str], annullato: bool) -> None:
         dettagli: list[str] = []
@@ -181,7 +197,7 @@ class AcquaTab(SchedaBase):
         font_grassetto = QFont()
         font_grassetto.setBold(True)
 
-        for d in self.dati_acqua:
+        for idx, d in enumerate(self.dati_acqua):
             row = self.table.rowCount()
             self.table.insertRow(row)
 
@@ -192,6 +208,7 @@ class AcquaTab(SchedaBase):
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             )
             item_periodo.setData(Qt.ItemDataRole.UserRole + 1, bool(d.avvisi))
+            item_periodo.setData(Qt.ItemDataRole.UserRole + 2, idx)
             if d.avvisi:
                 item_periodo.setForeground(colore_avviso)
                 item_periodo.setToolTip("; ".join(d.avvisi))
@@ -251,34 +268,21 @@ class AcquaTab(SchedaBase):
         self.grafico_costi.fig.tight_layout(pad=2.0)
         self.grafico_costi.draw_idle()
 
-        ax_cons = self.grafico_consumi.prepara_grafico("Volume Consumato (mc)")
-        consumi = [float(d.mc) if d.mc is not None else float("nan") for d in dati_grafico]
-        validi = [v for v in consumi if v == v]
-        if validi:
-            ax_cons.plot(
-                posizioni,
-                consumi,
-                marker="o",
-                linestyle="-",
-                color=self._palette.chart_line_water,
-                linewidth=2.2,
-            )
-            ax_cons.fill_between(posizioni, consumi, color=self._palette.chart_line_water, alpha=0.14)
-            ax_cons.set_xticks(posizioni, labels)
-            ax_cons.tick_params(axis="x", rotation=25, labelsize=9)
-            ax_cons.grid(True, linestyle="--", color=self._palette.chart_grid, alpha=0.7)
-            if max(validi) > 0:
-                ax_cons.set_ylim(min(0.0, min(validi) * 1.1), max(validi) * 1.18)
-            for i, d in enumerate(dati_grafico):
-                if d.mc is not None:
-                    ax_cons.annotate(
-                        f"{d.mc:f}",
-                        (i, consumi[i]),
-                        textcoords="offset points",
-                        xytext=(0, 8),
-                        ha="center",
-                        color=self._palette.text_primary,
-                        fontsize=9,
-                    )
-        self.grafico_consumi.fig.tight_layout(pad=2.0)
-        self.grafico_consumi.draw_idle()
+        self._aggiorna_grafico_consumi(dati)
+
+    def _aggiorna_grafico_consumi(
+        self,
+        dati: list[parser.BollettaAcqua],
+        messaggio_vuoto: str = "Nessun consumo con periodo riconosciuto.",
+    ) -> None:
+        dati_grafico = [d for d in dati if d.giorni > 0]
+        etichette = [d.periodo for d in dati_grafico]
+        valori = [d.mc for d in dati_grafico]
+        serie = prepara_serie_consumo(
+            etichette=etichette,
+            valori=valori,
+            unita="m³",
+            titolo="Volume Consumato per periodo (m³)",
+            etichetta_asse_y="Consumo (m³)",
+        )
+        self.vista_consumi.aggiorna_serie({"mc": serie}, messaggio_vuoto=messaggio_vuoto)

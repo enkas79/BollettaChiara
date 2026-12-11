@@ -81,7 +81,7 @@ jobs:
           DefaultGroupName=BollettaChiara
           ArchitecturesAllowed=x64compatible
           ArchitecturesInstallIn64BitMode=x64compatible
-          OutputDir=Output_Installer
+          OutputDir=release_assets
           OutputBaseFilename=BollettaChiara-Setup-$env:VERSION
           Compression=lzma2
           SolidCompression=yes
@@ -112,14 +112,14 @@ jobs:
           Set-Content -LiteralPath "$cartella\portable.txt" -Encoding utf8 -Value (
               "Modalita portatile: i log e i file salvati per impostazione predefinita si trovano in ./data."
           )
-          tar.exe -a -cf "$nome.zip" -C portable_stage $nome
+          tar.exe -a -cf "release_assets\$nome.zip" -C portable_stage $nome
 
       - uses: actions/upload-artifact@v6
         with:
           name: pacchetti-windows
           path: |
-            Output_Installer/BollettaChiara-Setup-${{ env.VERSION }}.exe
-            BollettaChiara_Portable_v${{ env.VERSION }}_win64.zip
+            release_assets/BollettaChiara-Setup-${{ env.VERSION }}.exe
+            release_assets/BollettaChiara_Portable_v${{ env.VERSION }}_win64.zip
           if-no-files-found: error
           compression-level: 0
           overwrite: true
